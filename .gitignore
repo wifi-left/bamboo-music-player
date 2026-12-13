@@ -23,6 +23,7 @@
 
 # Local tooling caches
 .zcode/
+/.scratch
 __pycache__/
 *.pyc
 

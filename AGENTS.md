@@ -168,3 +168,17 @@ cargo run -- --page library --library "F:\music"  # 打开曲库页并索引目�
 ```
 
 方案与指标见 [`docs/WIN32_UI_PLAN.md`](docs/WIN32_UI_PLAN.md)。
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are local markdown files under `.scratch/<feature-slug>/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five canonical triage roles use default label strings (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` at the root plus `docs/adr/`. See `docs/agents/domain.md`.

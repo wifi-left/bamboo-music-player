@@ -25,9 +25,11 @@
   仍是主窗口的原生子窗体）、票据 04（对话框请求排队、`Host::dialog_finished`
   续体回放；文件/文件夹/字体/消息对话框与 ColorWindow 改用 crate 平台层，
   设置页/歌词/编辑器入口迁移；菜单弹出仍为旧 `TrackPopupMenu`，归票据 05
-  迁移）、票据 05 进行中（全局热键与托盘已迁到 crate：Hotkey/TrayIcon/Menu
-  模型、`Host::hotkey`/`Host::tray_event`、DPI/通知由 crate 处理；移除了
-  muda/tray-icon/rfd 依赖；右键菜单与 tooltip 迁移待做）与票据 08（新宿主下覆盖层/歌词子窗体接线验证：
+  迁移）、票据 05（全局热键、托盘、原生/右键菜单与 tooltip 均改由 crate
+  平台层：`Host::hotkey`/`tray_event`/`menu_command`/`menu_event` 与延迟回放，
+  菜单经 crate `Menu` 模型打开；crate 新增 `WindowHandle::set_application_tooltip`
+  供旧页面注册 tooltip 目标，dwell/自动隐藏由 host 处理；移除了
+  muda/tray-icon/rfd 依赖）与票据 08（新宿主下覆盖层/歌词子窗体接线验证：
   便携模式开启桌面歌词与迷你播放器可正常启动、D2D 软件目标发布，歌词子窗体
   行为保持；空闲实测约 0.02% 系统 CPU、私有内存约 8MB；`--self-test`/
   `--bench 3` 通过）。

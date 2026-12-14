@@ -48,9 +48,11 @@ use std::time::{Duration, Instant};
 use bamboo_native_ui::backend::Renderer;
 use bamboo_native_ui::{
     Color, ColorWindow, Dialog, DialogId, DialogResult, EventLoop, FileDialog, FontChoice,
-    FontDialog, Host, Hotkey as UiHotkey, HotkeyModifiers, Menu, MessageAnswer, MessageButtons,
-    MessageDialog, MessageIcon, PaintCtx, Rgba, TrayEvent as CrateTrayEvent, TrayIcon,
-    TrayAction as CrateTrayAction, WindowBuilder, WindowHandle,
+    FontDialog, Host, Hotkey as UiHotkey, HotkeyModifiers, Menu, MenuDecision, MenuEvent,
+    MenuItem, MessageAnswer, MessageButtons, MessageDialog, MessageIcon, PaintCtx,
+    Point as UiPoint, Rect as UiRect, Rgba, TrayEvent as CrateTrayEvent, TrayIcon,
+    TrayAction as CrateTrayAction,
+    WidgetId, WindowBuilder, WindowHandle,
 };
 use crossbeam_channel::Receiver;
 use tracing::{info, warn};
@@ -78,9 +80,7 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::UI::Controls::{
     DRAWITEMSTRUCT, ICC_STANDARD_CLASSES, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX,
-    InitCommonControlsEx, ODS_SELECTED, SetWindowTheme, TTF_ABSOLUTE, TTF_TRACK,
-    TTM_ADDTOOLW, TTM_TRACKACTIVATE, TTM_TRACKPOSITION, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP,
-    TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
+    InitCommonControlsEx, ODS_SELECTED, SetWindowTheme, WM_MOUSELEAVE,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -96,7 +96,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CW_USEDEFAULT, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyMenu, DestroyWindow,
     GWLP_WNDPROC, GetClassNameW, GetClientRect, GetCursorPos,
     GetDesktopWindow,
@@ -105,23 +105,22 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW,
     GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
     GetWindowTextW,
-    HWND_TOPMOST, HMENU, IsIconic, IsWindowVisible, IsZoomed, KillTimer, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MoveWindow, PostMessageW, PostQuitMessage,
+    HWND_TOPMOST, HMENU, IsIconic, IsWindowVisible, IsZoomed, KillTimer, MF_BYPOSITION,
+    MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, GetMenuItemID, GetMenuState, GetMenuStringW, MoveWindow, PostMessageW, PostQuitMessage,
     SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOW, SW_SHOWMAXIMIZED,
     SW_SHOWMINIMIZED, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SendMessageW,
     SetForegroundWindow, SetWindowDisplayAffinity,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TrackPopupMenu,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINDOWPLACEMENT, WINDOW_EX_STYLE, WINDOW_STYLE, WPF_RESTORETOMAXIMIZED,
-    WS_EX_TOPMOST, WS_POPUP,
     WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU,
     WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DEVICECHANGE,
     WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HOTKEY,
     WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUSELECT,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY,
-    WM_NULL, WM_PAINT, WM_QUERYENDSESSION, WM_SETFOCUS, WM_SETCURSOR, WM_SIZE, WM_SHOWWINDOW,
+    WM_PAINT, WM_QUERYENDSESSION, WM_SETFOCUS, WM_SETCURSOR, WM_SIZE, WM_SHOWWINDOW,
     WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WM_UNINITMENUPOPUP, WM_WINDOWPOSCHANGED,
     LB_ADDSTRING, LB_GETCURSEL, LB_ITEMFROMPOINT, LB_SETCURSEL, LB_SETITEMHEIGHT, LBN_SELCHANGE,
     WNDPROC,
@@ -129,7 +128,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SETFONT,
 };
 use windows::UI::ViewManagement::Core::{CoreInputView, CoreInputViewKind};
-use windows::core::{GUID, PCWSTR, PWSTR, w};
+use windows::core::{GUID, PCWSTR, w};
 
 use crate::app::{App, Page};
 use crate::core::library::LibrarySort;
@@ -444,13 +443,10 @@ struct State {
     edit_folder: HWND,
     /// Native owner-drawn LISTBOX used as the library sort selector.
     sort_list: HWND,
-    /// Native tooltip popup for queue/library row information.
-    tooltip: HWND,
-    /// Row the tooltip is scheduled for / currently describes.
+    /// Row the tooltip target describes.
     tooltip_row: Option<usize>,
-    /// Settings row the tooltip describes (long values only).
+    /// Settings row the tooltip target describes (long values only).
     tooltip_setting: Option<usize>,
-    tooltip_visible: bool,
     /// Keeps the registered OLE drop target alive for the window lifetime.
     drop_target: Option<IDropTarget>,
     edit_font: HFONT,
@@ -909,6 +905,8 @@ impl Host for MainHost {
             flush_dialog_requests(window);
             flush_hotkey_ops(window);
             flush_tray_update(window);
+            flush_menu_requests(window);
+            flush_tooltip_update(window);
             return Some(result);
         }
         if crate_handles_main_message(message) {
@@ -926,6 +924,8 @@ impl Host for MainHost {
         flush_dialog_requests(window);
         flush_hotkey_ops(window);
         flush_tray_update(window);
+        flush_menu_requests(window);
+        flush_tooltip_update(window);
         Some(result)
     }
 
@@ -1011,6 +1011,8 @@ impl Host for MainHost {
                 flush_dialog_requests(window);
                 flush_hotkey_ops(window);
                 flush_tray_update(window);
+                flush_menu_requests(window);
+                flush_tooltip_update(window);
             }
             Err(err) => {
                 self.outcome.borrow_mut().error = Some(err.to_string());
@@ -1059,6 +1061,44 @@ impl Host for MainHost {
             flush_dialog_requests(window);
         }
         allowed
+    }
+
+    fn menu_event(
+        &mut self,
+        event: &mut MenuEvent<'_>,
+        window: &mut WindowHandle<'_>,
+    ) -> MenuDecision {
+        if let MenuEvent::Closed {
+            command: None, ..
+        } = event
+            && let Some(continuation) = take_menu_continuation(window.hwnd())
+        {
+            continuation(None);
+            flush_dialog_requests(window);
+            flush_window_requests(window);
+            flush_hotkey_ops(window);
+            flush_tray_update(window);
+            flush_tooltip_update(window);
+        }
+        MenuDecision::Pass
+    }
+
+    fn menu_command(
+        &mut self,
+        widget: WidgetId,
+        command: u32,
+        window: &mut WindowHandle<'_>,
+    ) {
+        if widget == SHELL_MENU_WIDGET
+            && let Some(continuation) = take_menu_continuation(window.hwnd())
+        {
+            continuation(Some(command));
+            flush_dialog_requests(window);
+            flush_window_requests(window);
+            flush_hotkey_ops(window);
+            flush_tray_update(window);
+            flush_tooltip_update(window);
+        }
     }
 
     fn hotkey(&mut self, hotkey: UiHotkey, window: &mut WindowHandle<'_>) {
@@ -1131,6 +1171,8 @@ impl Host for MainHost {
         flush_dialog_requests(window);
         flush_hotkey_ops(window);
         flush_tray_update(window);
+        flush_menu_requests(window);
+        flush_tooltip_update(window);
     }
 
     fn destroying(&mut self, window: &mut WindowHandle<'_>) {
@@ -1527,7 +1569,6 @@ fn start_main(hwnd: HWND, mode: Mode) -> windows::core::Result<()> {
                 None
             }
         };
-        let tooltip = create_row_tooltip(hwnd, hinstance, edit_font, dpi);
         let initial_key = model.current_track().map(Track::dedupe_key);
         let persist = mode.bench.is_none() && !mode.self_test;
         let ipc = if persist {
@@ -1576,10 +1617,8 @@ fn start_main(hwnd: HWND, mode: Mode) -> windows::core::Result<()> {
             edit_text_row,
             edit_folder,
             sort_list,
-            tooltip,
             tooltip_row: None,
             tooltip_setting: None,
-            tooltip_visible: false,
             drop_target: None,
             edit_font,
             edit_brush,
@@ -2481,6 +2520,135 @@ fn tray_icon_from_state(state: &State) -> Option<TrayIcon> {
     Some(TrayIcon::new(&tray.tooltip).menu(menu))
 }
 
+enum TooltipOp {
+    Set {
+        text: String,
+        widget: UiRect,
+        item: usize,
+        pointer: UiPoint,
+    },
+    Clear,
+}
+
+thread_local! {
+    static TOOLTIP_OP: RefCell<Option<TooltipOp>> = const { RefCell::new(None) };
+}
+
+fn flush_tooltip_update(window: &mut WindowHandle<'_>) {
+    let op = TOOLTIP_OP.with(|slot| slot.borrow_mut().take());
+    match op {
+        Some(TooltipOp::Set {
+            text,
+            widget,
+            item,
+            pointer,
+        }) => window.set_application_tooltip(&text, widget, Some(item), pointer),
+        Some(TooltipOp::Clear) => window.clear_application_tooltip(),
+        None => {}
+    }
+}
+
+const SHELL_MENU_WIDGET: WidgetId = WidgetId::new("shell-menu");
+
+struct QueuedMenu {
+    hwnd: HWND,
+    menu: Menu,
+    anchor: UiPoint,
+    continuation: Box<dyn FnOnce(Option<u32>)>,
+}
+
+thread_local! {
+    static MENU_REQUESTS: RefCell<Vec<QueuedMenu>> = const { RefCell::new(Vec::new()) };
+    static MENU_PENDING: RefCell<Option<(isize, Box<dyn FnOnce(Option<u32>)>)>> =
+        const { RefCell::new(None) };
+}
+
+fn cursor_client_dip(hwnd: HWND) -> UiPoint {
+    let mut at = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut at) };
+    let _ = unsafe { ScreenToClient(hwnd, &mut at) };
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
+    UiPoint::new(at.x as f32 / scale, at.y as f32 / scale)
+}
+
+/// Translate the legacy Win32 popup into the crate menu model so the host can
+/// open and replay it outside the callback.
+fn crate_menu_from_hmenu(menu: HMENU) -> Menu {
+    let count = unsafe { windows::Win32::UI::WindowsAndMessaging::GetMenuItemCount(Some(menu)) };
+    let mut out = Menu::new();
+    for index in 0..count.max(0) {
+        let state = unsafe { GetMenuState(menu, index as u32, MF_BYPOSITION) };
+        if state & MF_SEPARATOR.0 != 0 {
+            out = out.separator();
+            continue;
+        }
+        let id = unsafe { GetMenuItemID(menu, index) };
+        if id == 0xFFFF_FFFF {
+            continue;
+        }
+        let mut buffer = vec![0u16; 256];
+        let length = unsafe {
+            GetMenuStringW(menu, index as u32, Some(&mut buffer), MF_BYPOSITION)
+        };
+        let label = String::from_utf16_lossy(&buffer[..length.max(0) as usize]);
+        let mut item = MenuItem::new(id, label);
+        if state & MF_GRAYED.0 != 0 {
+            item = item.disabled(true);
+        }
+        if state & MF_CHECKED.0 != 0 {
+            item = item.checked(true);
+        }
+        out = out.push(item);
+    }
+    out
+}
+
+fn queue_popup_menu(hwnd: HWND, hmenu: HMENU, on_command: impl FnOnce(usize) + 'static) {
+    let menu = crate_menu_from_hmenu(hmenu);
+    let _ = unsafe { DestroyMenu(hmenu) };
+    if menu.is_empty() {
+        return;
+    }
+    let anchor = cursor_client_dip(hwnd);
+    MENU_REQUESTS.with(|queue| {
+        queue.borrow_mut().push(QueuedMenu {
+            hwnd,
+            menu,
+            anchor,
+            continuation: Box::new(move |command| {
+                on_command(command.unwrap_or(0) as usize);
+            }),
+        })
+    });
+}
+
+fn flush_menu_requests(window: &mut WindowHandle<'_>) {
+    let owner = window.hwnd();
+    let request = MENU_REQUESTS.with(|queue| queue.borrow_mut().pop());
+    let Some(request) = request else {
+        return;
+    };
+    if request.hwnd.0 as isize != owner {
+        return;
+    }
+    window.open_menu(SHELL_MENU_WIDGET, request.menu, request.anchor, None);
+    MENU_PENDING.with(|pending| {
+        *pending.borrow_mut() = Some((owner, request.continuation));
+    });
+}
+
+fn take_menu_continuation(owner: isize) -> Option<Box<dyn FnOnce(Option<u32>)>> {
+    MENU_PENDING.with(|pending| {
+        let mut slot = pending.borrow_mut();
+        if slot.as_ref().is_some_and(|(target, _)| *target == owner) {
+            slot.take().map(|(_, continuation)| continuation)
+        } else {
+            None
+        }
+    })
+}
+
 /// Global hotkey registrations are performed by the crate host from its own
 /// callbacks; legacy sync code queues the desired changes here.
 enum HotkeyOp {
@@ -3245,66 +3413,6 @@ fn handle_forwarded_args(hwnd: HWND, args: &[String]) {
 
 /// Native tooltip used for queue/library row information. Created once and
 /// driven manually (`TTF_TRACK`), so the tooltip can follow virtual rows.
-fn create_row_tooltip(hwnd: HWND, instance: HINSTANCE, font: HFONT, dpi: f32) -> HWND {
-    let tooltip = unsafe {
-        CreateWindowExW(
-            WS_EX_TOPMOST,
-            w!("tooltips_class32"),
-            PCWSTR::null(),
-            WS_POPUP | WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX),
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            Some(hwnd),
-            None,
-            Some(instance),
-            None,
-        )
-    };
-    let Ok(tooltip) = tooltip else {
-        warn!("row tooltip unavailable: {}", windows::core::Error::from_thread());
-        return HWND::default();
-    };
-    let mut tool = row_tool(hwnd, PWSTR::null());
-    unsafe {
-        SendMessageW(
-            tooltip,
-            TTM_ADDTOOLW,
-            Some(WPARAM(0)),
-            Some(LPARAM(&mut tool as *mut _ as isize)),
-        );
-        // TTM_SETMAXTIPWIDTH: keep multi-line paths readable instead of one
-        // very long line.
-        SendMessageW(
-            tooltip,
-            0x0418,
-            Some(WPARAM(0)),
-            Some(LPARAM((420.0 * dpi / 96.0) as isize)),
-        );
-        SendMessageW(
-            tooltip,
-            WM_SETFONT,
-            Some(WPARAM(font.0 as usize)),
-            Some(LPARAM(1)),
-        );
-    }
-    tooltip
-}
-
-fn row_tool(hwnd: HWND, text: PWSTR) -> TTTOOLINFOW {
-    TTTOOLINFOW {
-        cbSize: size_of::<TTTOOLINFOW>() as u32,
-        uFlags: TTF_TRACK | TTF_ABSOLUTE,
-        hwnd,
-        uId: 1,
-        lpszText: text,
-        ..Default::default()
-    }
-}
-
-/// Track the hovered queue/library row. Hover changes hide the old tooltip and
-/// restart the delay; the row is not stored anywhere else.
 fn update_tooltip_hover(hwnd: HWND, state: &mut State) {
     let row = state.app.hovered_row();
     let setting = state.app.hovered_setting_row();
@@ -3313,106 +3421,41 @@ fn update_tooltip_hover(hwnd: HWND, state: &mut State) {
     }
     state.tooltip_row = row;
     state.tooltip_setting = setting;
-    hide_row_tooltip(hwnd, state);
-    unsafe {
-        let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER);
-        if row.is_some() || setting.is_some() {
-            SetTimer(Some(hwnd), TOOLTIP_TIMER, 450, None);
-        }
-    }
+    let target = if let Some(row) = row {
+        state.app.row_tooltip(row).map(|text| {
+            let area = state.app.list_area();
+            (text, area, row)
+        })
+    } else if let Some(index) = setting {
+        state.app.setting_tooltip(index).map(|text| {
+            let area = crate::layout::settings(&state.app.layout).generic;
+            (text, area, index)
+        })
+    } else {
+        None
+    };
+    let op = match target {
+        Some((text, area, item)) => TooltipOp::Set {
+            text,
+            widget: UiRect::new(area.left, area.top, area.right, area.bottom),
+            item,
+            pointer: cursor_client_dip(hwnd),
+        },
+        None => TooltipOp::Clear,
+    };
+    TOOLTIP_OP.with(|slot| *slot.borrow_mut() = Some(op));
 }
 
 fn clear_row_tooltip(hwnd: HWND, state: &mut State) {
+    let _ = hwnd;
     state.tooltip_row = None;
     state.tooltip_setting = None;
     hide_row_tooltip(hwnd, state);
-    unsafe {
-        let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER);
-    }
 }
 
 fn hide_row_tooltip(hwnd: HWND, state: &mut State) {
-    unsafe {
-        let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER);
-        let _ = KillTimer(Some(hwnd), TOOLTIP_HIDE_TIMER);
-    }
-    if state.tooltip.0.is_null() {
-        state.tooltip_visible = false;
-        return;
-    }
-    if state.tooltip_visible {
-        let mut tool = row_tool(hwnd, PWSTR::null());
-        unsafe {
-            SendMessageW(
-                state.tooltip,
-                TTM_TRACKACTIVATE,
-                Some(WPARAM(0)),
-                Some(LPARAM(&mut tool as *mut _ as isize)),
-            );
-        }
-    }
-    state.tooltip_visible = false;
-}
-
-fn show_row_tooltip(hwnd: HWND, state: &mut State) {
-    if state.tooltip.0.is_null() || !unsafe { IsWindowVisible(hwnd) }.as_bool() {
-        return;
-    }
-    let text = if let Some(row) = state.tooltip_row {
-        // A background refresh can re-sort the page under a stationary cursor.
-        if state.app.hovered_row() != Some(row) {
-            clear_row_tooltip(hwnd, state);
-            return;
-        }
-        let Some(text) = state.app.row_tooltip(row) else {
-            return;
-        };
-        text
-    } else if let Some(index) = state.tooltip_setting {
-        if state.app.hovered_setting_row() != Some(index) {
-            clear_row_tooltip(hwnd, state);
-            return;
-        }
-        let Some(text) = state.app.setting_tooltip(index) else {
-            return;
-        };
-        text
-    } else {
-        return;
-    };
-    let mut wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    let mut tool = row_tool(hwnd, PWSTR(wide.as_mut_ptr()));
-    unsafe {
-        SendMessageW(
-            state.tooltip,
-            TTM_UPDATETIPTEXTW,
-            Some(WPARAM(0)),
-            Some(LPARAM(&mut tool as *mut _ as isize)),
-        );
-        let mut point = POINT::default();
-        let _ = GetCursorPos(&mut point);
-        let offset = (14.0 * state.app.dpi / 96.0).round() as i32;
-        let x = point.x + offset;
-        let y = point.y + offset * 2;
-        let packed = ((y as u32 & 0xFFFF) << 16) | (x as u32 & 0xFFFF);
-        SendMessageW(
-            state.tooltip,
-            TTM_TRACKPOSITION,
-            Some(WPARAM(0)),
-            Some(LPARAM(packed as isize)),
-        );
-        SendMessageW(
-            state.tooltip,
-            TTM_TRACKACTIVATE,
-            Some(WPARAM(1)),
-            Some(LPARAM(&mut tool as *mut _ as isize)),
-        );
-    }
-    state.tooltip_visible = true;
-    unsafe {
-        let _ = KillTimer(Some(hwnd), TOOLTIP_HIDE_TIMER);
-        SetTimer(Some(hwnd), TOOLTIP_HIDE_TIMER, 5000, None);
-    }
+    let _ = (hwnd, state);
+    TOOLTIP_OP.with(|slot| *slot.borrow_mut() = Some(TooltipOp::Clear));
 }
 
 /// Apply actions posted by the native overlays. Playback actions map to the
@@ -4534,15 +4577,97 @@ fn sanitize_file_name(name: &str) -> String {
     }
 }
 
+fn apply_lyrics_menu_outcome(hwnd: HWND, outcome: LyricsMenuOutcome) {
+    match outcome {
+                LyricsMenuOutcome::Nothing => {}
+                LyricsMenuOutcome::Reload => {
+                    if let Some(state) = unsafe { state_mut(hwnd) } {
+                        state
+                            .app
+                            .core
+                            .handle(crate::core::app::Command::ReloadLyrics);
+                        state.app.invalidate(hwnd, state.app.layout.lyric_header);
+                        sync_lyrics(state, hwnd);
+                        sync_panel(state, hwnd);
+                    }
+                    unsafe { sync_timer(hwnd) };
+                }
+                LyricsMenuOutcome::Import => {
+                    let dialog = FileDialog::open()
+                        .filter(crate::i18n::tr("歌词"), "*.lrc;*.srt;*.txt");
+                    pick_file_dialog(dialog, move |path| {
+                        let Some(path) = path else { return };
+                        if let Some(state) = unsafe { state_mut(hwnd) } {
+                            state
+                                .app
+                                .core
+                                .handle(crate::core::app::Command::LoadLyricsFile(path));
+                            state.app.invalidate_all(hwnd);
+                            sync_lyrics(state, hwnd);
+                            sync_panel(state, hwnd);
+                        }
+                    });
+                }
+                LyricsMenuOutcome::Export { text, name, dir } => {
+                    let mut dialog = FileDialog::save()
+                        .filter("LRC", "*.lrc")
+                        .initial_name(name);
+                    if let Some(dir) = dir {
+                        dialog = dialog.initial_dir(dir.display().to_string());
+                    }
+                    pick_file_dialog(dialog, move |path| {
+                        let Some(mut path) = path else { return };
+                        if path.extension().is_none() {
+                            path.set_extension("lrc");
+                        }
+                        match std::fs::write(&path, text) {
+                            Ok(()) => info!("lyrics exported to {}", path.display()),
+                            Err(err) => warn!("export lyrics failed: {err}"),
+                        }
+                    });
+                }
+                LyricsMenuOutcome::Share(job) => {
+                    let mut dialog = FileDialog::save()
+                        .filter("PNG", "*.png")
+                        .initial_name(job.name.clone());
+                    if let Some(dir) = job.dir.clone() {
+                        dialog = dialog.initial_dir(dir.display().to_string());
+                    }
+                    pick_file_dialog(dialog, move |path| {
+                        let Some(mut path) = path else { return };
+                        if path.extension().is_none() {
+                            path.set_extension("png");
+                        }
+                        // GDI+ rendering + PNG encoding is deliberately off the
+                        // UI thread; the card is a pure-data snapshot.
+                        std::thread::spawn(move || {
+                            let card = crate::util::share_image::ShareCard {
+                                title: &job.title,
+                                subtitle: &job.subtitle,
+                                lines: &job.lines,
+                                highlight: job.highlight,
+                                cover: job.cover.as_deref(),
+                                accent: job.accent,
+                            };
+                            match crate::util::share_image::render_lyrics_card(&path, &card) {
+                                Ok(()) => info!("share card written to {}", path.display()),
+                                Err(err) => warn!("share card failed: {err}"),
+                            }
+                        });
+                    });
+                }
+    }
+}
+
 /// Show the lyrics menu. Clipboard/seek/location actions run here; reload,
 /// import and export are returned to the caller (which may open a dialog).
-fn show_lyrics_menu(hwnd: HWND, data: LyricsMenuData) -> LyricsMenuOutcome {
+fn show_lyrics_menu(hwnd: HWND, data: LyricsMenuData) {
     let mut at = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut at);
     }
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-        return LyricsMenuOutcome::Nothing;
+        return;
     };
     let normal = MF_STRING;
     let disabled = MF_STRING | MF_GRAYED;
@@ -4591,62 +4716,51 @@ fn show_lyrics_menu(hwnd: HWND, data: LyricsMenuData) -> LyricsMenuOutcome {
         crate::i18n::tr("打开歌词位置"),
     );
 
-    let command = unsafe {
-        let _ = SetForegroundWindow(hwnd);
-        let command = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            at.x,
-            at.y,
-            None,
-            hwnd,
-            None,
-        )
-        .0 as usize;
-        let _ = DestroyMenu(menu);
-        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-        command
-    };
-
-    match command {
-        LYRICS_MENU_PLAY => {
-            if let Some(ms) = data.seek_ms {
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(hwnd),
-                        WM_APP_LYRIC_SEEK,
-                        WPARAM(ms as usize),
-                        LPARAM(0),
-                    );
+    queue_popup_menu(hwnd, menu, move |command| {
+        let outcome = match command {
+            LYRICS_MENU_PLAY => {
+                if let Some(ms) = data.seek_ms {
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(hwnd),
+                            WM_APP_LYRIC_SEEK,
+                            WPARAM(ms as usize),
+                            LPARAM(0),
+                        );
+                    }
                 }
+                LyricsMenuOutcome::Nothing
             }
-        }
-        LYRICS_MENU_COPY_TEXT => copy_to_clipboard(&data.line_text),
-        LYRICS_MENU_COPY_TIME => {
-            if let Some(timestamp) = &data.timestamp {
-                copy_to_clipboard(timestamp);
+            LYRICS_MENU_COPY_TEXT => {
+                copy_to_clipboard(&data.line_text);
+                LyricsMenuOutcome::Nothing
             }
-        }
-        LYRICS_MENU_RELOAD => return LyricsMenuOutcome::Reload,
-        LYRICS_MENU_IMPORT => return LyricsMenuOutcome::Import,
-        LYRICS_MENU_EXPORT => {
-            if let Some((text, name, dir)) = data.export {
-                return LyricsMenuOutcome::Export { text, name, dir };
+            LYRICS_MENU_COPY_TIME => {
+                if let Some(timestamp) = &data.timestamp {
+                    copy_to_clipboard(timestamp);
+                }
+                LyricsMenuOutcome::Nothing
             }
-        }
-        LYRICS_MENU_SHARE => {
-            if let Some(job) = data.share {
-                return LyricsMenuOutcome::Share(job);
+            LYRICS_MENU_RELOAD => LyricsMenuOutcome::Reload,
+            LYRICS_MENU_IMPORT => LyricsMenuOutcome::Import,
+            LYRICS_MENU_EXPORT => match data.export {
+                Some((text, name, dir)) => LyricsMenuOutcome::Export { text, name, dir },
+                None => LyricsMenuOutcome::Nothing,
+            },
+            LYRICS_MENU_SHARE => match data.share {
+                Some(job) => LyricsMenuOutcome::Share(job),
+                None => LyricsMenuOutcome::Nothing,
+            },
+            LYRICS_MENU_OPEN => {
+                if open_enabled && let Some(path) = &data.lyrics_path {
+                    open_file_location(path);
+                }
+                LyricsMenuOutcome::Nothing
             }
-        }
-        LYRICS_MENU_OPEN => {
-            if open_enabled && let Some(path) = &data.lyrics_path {
-                open_file_location(path);
-            }
-        }
-        _ => {}
-    }
-    LyricsMenuOutcome::Nothing
+            _ => LyricsMenuOutcome::Nothing,
+        };
+        apply_lyrics_menu_outcome(hwnd, outcome);
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -4851,298 +4965,191 @@ fn row_menu_data(app: &App, x: f32, y: f32) -> Option<RowMenuData> {
     Some(data)
 }
 
-fn show_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
+fn menu_opt(menu: Menu, command: usize, label: &str, enabled: bool) -> Menu {
+    if enabled {
+        menu.item(command as u32, label)
+    } else {
+        menu.disabled_item(command as u32, label)
+    }
+}
+
+fn queue_row_menu(
+    hwnd: HWND,
+    menu: Menu,
+    map: impl FnOnce(usize, HWND) -> RowMenuOutcome + 'static,
+) {
+    let anchor = cursor_client_dip(hwnd);
+    MENU_REQUESTS.with(|queue| {
+        queue.borrow_mut().push(QueuedMenu {
+            hwnd,
+            menu,
+            anchor,
+            continuation: Box::new(move |command| {
+                let outcome = map(command.unwrap_or(0) as usize, hwnd);
+                apply_row_menu(hwnd, outcome);
+            }),
+        })
+    });
+}
+
+fn show_row_menu(hwnd: HWND, data: RowMenuData) {
     if data.folder_row {
-        return show_folder_row_menu(hwnd, data);
+        show_folder_row_menu(hwnd, data);
+        return;
     }
     match data.page {
-        Page::Smart => return show_smart_row_menu(hwnd, data),
-        Page::Duplicates => return show_duplicate_row_menu(hwnd, data),
-        Page::Search => return show_online_row_menu(hwnd, data),
-        Page::Discover => return show_discover_row_menu(hwnd, data),
+        Page::Smart => {
+            show_smart_row_menu(hwnd, data);
+            return;
+        }
+        Page::Duplicates => {
+            show_duplicate_row_menu(hwnd, data);
+            return;
+        }
+        Page::Search => {
+            show_online_row_menu(hwnd, data);
+            return;
+        }
+        Page::Discover => {
+            show_discover_row_menu(hwnd, data);
+            return;
+        }
         _ => {}
     }
-    let mut at = POINT::default();
-    unsafe {
-        let _ = GetCursorPos(&mut at);
-    }
-    let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-        return RowMenuOutcome::Nothing;
-    };
-    let normal = MF_STRING;
-    let disabled = MF_STRING | MF_GRAYED;
-    let play_flags = if data.missing { disabled } else { normal };
-    append_menu_item(menu, play_flags, ROW_MENU_PLAY, crate::i18n::tr("播放"));
+    let play_enabled = !data.missing;
+    let mut menu = Menu::new();
+    menu = menu_opt(menu, ROW_MENU_PLAY, crate::i18n::tr("播放"), play_enabled);
     if data.queue_row && data.queue_download {
-        append_menu_item(
-            menu,
-            normal,
-            ROW_MENU_QUEUE_DOWNLOAD,
-            crate::i18n::tr("下载"),
-        );
+        menu = menu.item(ROW_MENU_QUEUE_DOWNLOAD as u32, crate::i18n::tr("下载"));
     }
     if data.queue_row {
-        append_menu_item(
-            menu,
-            normal,
-            ROW_MENU_REMOVE,
-            crate::i18n::tr("从队列移除"),
-        );
-        append_menu_item(menu, MF_SEPARATOR, 0, "");
+        menu = menu.item(ROW_MENU_REMOVE as u32, crate::i18n::tr("从队列移除"));
+        menu = menu.separator();
         let can_up = data.queue_rows > 1 && data.display_index > 0;
-        let can_down = data.queue_rows > 1
-            && data.display_index + 1 < data.queue_rows;
-        append_menu_item(
-            menu,
-            if can_up { normal } else { disabled },
-            ROW_MENU_MOVE_UP,
-            crate::i18n::tr("上移"),
-        );
-        append_menu_item(
-            menu,
-            if can_down { normal } else { disabled },
-            ROW_MENU_MOVE_DOWN,
-            crate::i18n::tr("下移"),
-        );
-        append_menu_item(
-            menu,
-            if can_up { normal } else { disabled },
-            ROW_MENU_MOVE_TOP,
-            crate::i18n::tr("置顶"),
-        );
-        append_menu_item(
-            menu,
-            if can_down { normal } else { disabled },
-            ROW_MENU_MOVE_BOTTOM,
-            crate::i18n::tr("置底"),
-        );
+        let can_down = data.queue_rows > 1 && data.display_index + 1 < data.queue_rows;
+        menu = menu_opt(menu, ROW_MENU_MOVE_UP, crate::i18n::tr("上移"), can_up);
+        menu = menu_opt(menu, ROW_MENU_MOVE_DOWN, crate::i18n::tr("下移"), can_down);
+        menu = menu_opt(menu, ROW_MENU_MOVE_TOP, crate::i18n::tr("置顶"), can_up);
+        menu = menu_opt(menu, ROW_MENU_MOVE_BOTTOM, crate::i18n::tr("置底"), can_down);
     } else {
-        append_menu_item(
+        menu = menu_opt(menu, ROW_MENU_QUEUE_NEXT, crate::i18n::tr("下一首播放"), play_enabled);
+        menu = menu_opt(
             menu,
-            play_flags,
-            ROW_MENU_QUEUE_NEXT,
-            crate::i18n::tr("下一首播放"),
-        );
-        append_menu_item(
-            menu,
-            play_flags,
             ROW_MENU_QUEUE_APPEND,
             crate::i18n::tr("添加到播放队列"),
+            play_enabled,
         );
-        append_menu_item(menu, MF_SEPARATOR, 0, "");
-        append_menu_item(
-            menu,
-            normal,
-            ROW_MENU_LIBRARY_REMOVE,
-            crate::i18n::tr("从曲库移除"),
-        );
+        menu = menu.separator();
+        menu = menu.item(ROW_MENU_LIBRARY_REMOVE as u32, crate::i18n::tr("从曲库移除"));
     }
-    append_menu_item(menu, MF_SEPARATOR, 0, "");
-    append_menu_item(
-        menu,
-        if data.title.is_empty() { disabled } else { normal },
-        ROW_MENU_COPY_TITLE,
-        crate::i18n::tr("复制歌名"),
-    );
-    append_menu_item(
-        menu,
-        if data.artist.is_empty() { disabled } else { normal },
-        ROW_MENU_COPY_ARTIST,
-        crate::i18n::tr("复制歌手"),
-    );
-    append_menu_item(
-        menu,
-        if data.file.is_some() { normal } else { disabled },
-        ROW_MENU_COPY_PATH,
-        crate::i18n::tr("复制文件路径"),
-    );
-    append_menu_item(
-        menu,
-        if data.file.is_some() { normal } else { disabled },
-        ROW_MENU_OPEN_LOCATION,
-        crate::i18n::tr("打开文件位置"),
-    );
-    append_menu_item(
-        menu,
-        if data.url.is_some() { normal } else { disabled },
-        ROW_MENU_OPEN_URL,
-        crate::i18n::tr("打开 URL"),
-    );
-    append_menu_item(
-        menu,
-        if data.song_id.is_some() { normal } else { disabled },
-        ROW_MENU_COPY_ID,
-        crate::i18n::tr("复制歌曲 ID"),
-    );
+    menu = menu.separator();
+    menu = menu_opt(menu, ROW_MENU_COPY_TITLE, crate::i18n::tr("复制歌名"), !data.title.is_empty());
+    menu = menu_opt(menu, ROW_MENU_COPY_ARTIST, crate::i18n::tr("复制歌手"), !data.artist.is_empty());
+    menu = menu_opt(menu, ROW_MENU_COPY_PATH, crate::i18n::tr("复制文件路径"), data.file.is_some());
+    menu = menu_opt(menu, ROW_MENU_OPEN_LOCATION, crate::i18n::tr("打开文件位置"), data.file.is_some());
+    menu = menu_opt(menu, ROW_MENU_OPEN_URL, crate::i18n::tr("打开 URL"), data.url.is_some());
+    menu = menu_opt(menu, ROW_MENU_COPY_ID, crate::i18n::tr("复制歌曲 ID"), data.song_id.is_some());
     if data.queue_row {
-        append_menu_item(menu, MF_SEPARATOR, 0, "");
-        append_menu_item(menu, normal, ROW_MENU_CLEAR, crate::i18n::tr("清空列表"));
+        menu = menu.separator();
+        menu = menu.item(ROW_MENU_CLEAR as u32, crate::i18n::tr("清空列表"));
     }
-
-    let command = unsafe {
-        let _ = SetForegroundWindow(hwnd);
-        let command = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            at.x,
-            at.y,
-            None,
-            hwnd,
-            None,
-        )
-        .0 as usize;
-        let _ = DestroyMenu(menu);
-        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-        command
-    };
-
-    match command {
-        ROW_MENU_PLAY => {
-            return RowMenuOutcome::Play {
-                queue_row: data.queue_row,
-                index: data.index,
-            };
-        }
-        ROW_MENU_REMOVE => return RowMenuOutcome::Remove { index: data.index },
-        ROW_MENU_QUEUE_DOWNLOAD => {
-            return RowMenuOutcome::QueueDownload(data.index);
-        }
-        ROW_MENU_MOVE_UP => {
-            return RowMenuOutcome::Move {
+    queue_row_menu(hwnd, menu, move |command, hwnd| {
+        match command {
+            ROW_MENU_PLAY => RowMenuOutcome::Play { queue_row: data.queue_row, index: data.index },
+            ROW_MENU_REMOVE => RowMenuOutcome::Remove { index: data.index },
+            ROW_MENU_QUEUE_DOWNLOAD => RowMenuOutcome::QueueDownload(data.index),
+            ROW_MENU_MOVE_UP => RowMenuOutcome::Move {
                 from: data.index,
                 to: data.index.saturating_sub(1),
-            };
-        }
-        ROW_MENU_MOVE_DOWN => {
-            return RowMenuOutcome::Move {
+            },
+            ROW_MENU_MOVE_DOWN => RowMenuOutcome::Move {
                 from: data.index,
                 to: (data.index + 1).min(data.queue_rows.saturating_sub(1)),
-            };
-        }
-        ROW_MENU_MOVE_TOP => {
-            return RowMenuOutcome::Move {
-                from: data.index,
-                to: 0,
-            };
-        }
-        ROW_MENU_MOVE_BOTTOM => {
-            return RowMenuOutcome::Move {
+            },
+            ROW_MENU_MOVE_TOP => RowMenuOutcome::Move { from: data.index, to: 0 },
+            ROW_MENU_MOVE_BOTTOM => RowMenuOutcome::Move {
                 from: data.index,
                 to: data.queue_rows.saturating_sub(1),
-            };
-        }
-        ROW_MENU_QUEUE_NEXT => {
-            return RowMenuOutcome::Queue {
-                index: data.index,
-                next: true,
-            };
-        }
-        ROW_MENU_QUEUE_APPEND => {
-            return RowMenuOutcome::Queue {
-                index: data.index,
-                next: false,
-            };
-        }
-        ROW_MENU_COPY_TITLE => copy_to_clipboard(&data.title),
-        ROW_MENU_COPY_ARTIST => copy_to_clipboard(&data.artist),
-        ROW_MENU_COPY_PATH => {
-            if let Some(path) = &data.file {
-                copy_to_clipboard(&path.display().to_string());
+            },
+            ROW_MENU_QUEUE_NEXT => RowMenuOutcome::Queue { index: data.index, next: true },
+            ROW_MENU_QUEUE_APPEND => RowMenuOutcome::Queue { index: data.index, next: false },
+            ROW_MENU_COPY_TITLE => {
+                copy_to_clipboard(&data.title);
+                RowMenuOutcome::Nothing
             }
-        }
-        ROW_MENU_OPEN_LOCATION => {
-            if let Some(path) = &data.file {
-                open_file_location(path);
+            ROW_MENU_COPY_ARTIST => {
+                copy_to_clipboard(&data.artist);
+                RowMenuOutcome::Nothing
             }
-        }
-        ROW_MENU_OPEN_URL => {
-            if let Some(url) = &data.url {
-                let _ = webbrowser::open(url);
+            ROW_MENU_COPY_PATH => {
+                if let Some(path) = &data.file {
+                    copy_to_clipboard(&path.display().to_string());
+                }
+                RowMenuOutcome::Nothing
             }
-        }
-        ROW_MENU_COPY_ID => {
-            if let Some(song_id) = &data.song_id {
-                copy_to_clipboard(song_id);
+            ROW_MENU_OPEN_LOCATION => {
+                if let Some(path) = &data.file {
+                    open_file_location(path);
+                }
+                RowMenuOutcome::Nothing
             }
+            ROW_MENU_OPEN_URL => {
+                if let Some(url) = &data.url {
+                    let _ = webbrowser::open(url);
+                }
+                RowMenuOutcome::Nothing
+            }
+            ROW_MENU_COPY_ID => {
+                if let Some(song_id) = &data.song_id {
+                    copy_to_clipboard(song_id);
+                }
+                RowMenuOutcome::Nothing
+            }
+            ROW_MENU_CLEAR => {
+                confirm_dialog(
+                    "Bamboo Music Player",
+                    format!("{}?", crate::i18n::tr("清空列表")),
+                    MessageIcon::Question,
+                    move || apply_row_menu(hwnd, RowMenuOutcome::ClearQueue),
+                );
+                RowMenuOutcome::Nothing
+            }
+            ROW_MENU_LIBRARY_REMOVE => {
+                let prompt = format!(
+                    "{}“{}”？\r\n{}",
+                    crate::i18n::tr("从曲库移除"),
+                    data.title,
+                    crate::i18n::tr("只从索引移除，不会删除文件。")
+                );
+                let index = data.index;
+                confirm_dialog(
+                    "Bamboo Music Player",
+                    prompt,
+                    MessageIcon::Question,
+                    move || apply_row_menu(hwnd, RowMenuOutcome::LibraryRemove(index)),
+                );
+                RowMenuOutcome::Nothing
+            }
+            _ => RowMenuOutcome::Nothing,
         }
-        ROW_MENU_CLEAR => {
-            confirm_dialog(
-                "Bamboo Music Player",
-                format!("{}?", crate::i18n::tr("清空列表")),
-                MessageIcon::Question,
-                move || apply_row_menu(hwnd, RowMenuOutcome::ClearQueue),
-            );
-        }
-        ROW_MENU_LIBRARY_REMOVE => {
-            let prompt = format!(
-                "{}“{}”？\r\n{}",
-                crate::i18n::tr("从曲库移除"),
-                data.title,
-                crate::i18n::tr("只从索引移除，不会删除文件。")
-            );
-            let index = data.index;
-            confirm_dialog(
-                "Bamboo Music Player",
-                prompt,
-                MessageIcon::Question,
-                move || apply_row_menu(hwnd, RowMenuOutcome::LibraryRemove(index)),
-            );
-        }
-        _ => {}
-    }
-    RowMenuOutcome::Nothing
+    });
 }
 
-/// Show a popup menu at the cursor and return the chosen command id.
-fn popup_command(hwnd: HWND, menu: HMENU) -> usize {
-    let mut at = POINT::default();
-    unsafe {
-        let _ = GetCursorPos(&mut at);
-        let _ = SetForegroundWindow(hwnd);
-        let command = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            at.x,
-            at.y,
-            None,
-            hwnd,
-            None,
-        )
-        .0 as usize;
-        let _ = DestroyMenu(menu);
-        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-        command
-    }
-}
-
-fn show_smart_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
+fn show_smart_row_menu(hwnd: HWND, data: RowMenuData) {
     if data.file.is_none() {
-        return RowMenuOutcome::Nothing;
+        return;
     }
-    let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-        return RowMenuOutcome::Nothing;
-    };
-    let normal = MF_STRING;
-    append_menu_item(menu, normal, ROW_MENU_PLAY, crate::i18n::tr("播放"));
-    append_menu_item(menu, normal, ROW_MENU_SMART_QUEUE, crate::i18n::tr("加入播放队列"));
-    append_menu_item(menu, MF_SEPARATOR, 0, "");
-    append_menu_item(
-        menu,
-        normal,
-        ROW_MENU_SMART_REMOVE,
-        crate::i18n::tr("从曲库移除"),
-    );
-    append_menu_item(menu, MF_SEPARATOR, 0, "");
-    append_menu_item(menu, normal, ROW_MENU_COPY_TITLE, crate::i18n::tr("复制歌名"));
-    append_menu_item(menu, normal, ROW_MENU_COPY_ARTIST, crate::i18n::tr("复制歌手"));
-    append_menu_item(menu, normal, ROW_MENU_COPY_PATH, crate::i18n::tr("复制文件路径"));
-    append_menu_item(
-        menu,
-        normal,
-        ROW_MENU_OPEN_LOCATION,
-        crate::i18n::tr("打开文件位置"),
-    );
-    match popup_command(hwnd, menu) {
+    let menu = Menu::new()
+        .item(ROW_MENU_PLAY as u32, crate::i18n::tr("播放"))
+        .item(ROW_MENU_SMART_QUEUE as u32, crate::i18n::tr("加入播放队列"))
+        .separator()
+        .item(ROW_MENU_SMART_REMOVE as u32, crate::i18n::tr("从曲库移除"))
+        .separator()
+        .item(ROW_MENU_COPY_TITLE as u32, crate::i18n::tr("复制歌名"))
+        .item(ROW_MENU_COPY_ARTIST as u32, crate::i18n::tr("复制歌手"))
+        .item(ROW_MENU_COPY_PATH as u32, crate::i18n::tr("复制文件路径"))
+        .item(ROW_MENU_OPEN_LOCATION as u32, crate::i18n::tr("打开文件位置"));
+    queue_row_menu(hwnd, menu, move |command, _| match command {
         ROW_MENU_PLAY => RowMenuOutcome::SmartPlay(data.index),
         ROW_MENU_SMART_QUEUE => RowMenuOutcome::SmartQueue(data.index),
         ROW_MENU_SMART_REMOVE => RowMenuOutcome::SmartRemove(data.index),
@@ -5167,49 +5174,26 @@ fn show_smart_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
             RowMenuOutcome::Nothing
         }
         _ => RowMenuOutcome::Nothing,
-    }
+    });
 }
-
-fn show_duplicate_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
-    let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-        return RowMenuOutcome::Nothing;
-    };
-    let normal = MF_STRING;
+fn show_duplicate_row_menu(hwnd: HWND, data: RowMenuData) {
+    let mut menu = Menu::new();
     if data.header {
-        append_menu_item(
-            menu,
-            normal,
-            ROW_MENU_DUP_KEEP,
-            crate::i18n::tr("仅保留第一项（从索引移除其余）"),
-        );
-        append_menu_item(
-            menu,
-            normal,
-            ROW_MENU_DUP_REMOVE_GROUP,
-            crate::i18n::tr("从索引移除整组"),
-        );
+        menu = menu
+            .item(ROW_MENU_DUP_KEEP as u32, crate::i18n::tr("仅保留第一项（从索引移除其余）"))
+            .item(ROW_MENU_DUP_REMOVE_GROUP as u32, crate::i18n::tr("从索引移除整组"));
     } else if data.file.is_some() {
-        append_menu_item(menu, normal, ROW_MENU_PLAY, crate::i18n::tr("播放"));
-        append_menu_item(
-            menu,
-            normal,
-            ROW_MENU_LIBRARY_REMOVE,
-            crate::i18n::tr("从索引移除"),
-        );
-        append_menu_item(menu, MF_SEPARATOR, 0, "");
-        append_menu_item(menu, normal, ROW_MENU_COPY_TITLE, crate::i18n::tr("复制歌名"));
-        append_menu_item(menu, normal, ROW_MENU_COPY_PATH, crate::i18n::tr("复制文件路径"));
-        append_menu_item(
-            menu,
-            normal,
-            ROW_MENU_OPEN_LOCATION,
-            crate::i18n::tr("打开文件位置"),
-        );
+        menu = menu
+            .item(ROW_MENU_PLAY as u32, crate::i18n::tr("播放"))
+            .item(ROW_MENU_LIBRARY_REMOVE as u32, crate::i18n::tr("从索引移除"))
+            .separator()
+            .item(ROW_MENU_COPY_TITLE as u32, crate::i18n::tr("复制歌名"))
+            .item(ROW_MENU_COPY_PATH as u32, crate::i18n::tr("复制文件路径"))
+            .item(ROW_MENU_OPEN_LOCATION as u32, crate::i18n::tr("打开文件位置"));
     } else {
-        unsafe { let _ = DestroyMenu(menu); }
-        return RowMenuOutcome::Nothing;
+        return;
     }
-    match popup_command(hwnd, menu) {
+    queue_row_menu(hwnd, menu, move |command, _| match command {
         ROW_MENU_DUP_KEEP => RowMenuOutcome::DuplicateKeep(data.index),
         ROW_MENU_DUP_REMOVE_GROUP => RowMenuOutcome::DuplicateRemoveGroup(data.index),
         ROW_MENU_PLAY => RowMenuOutcome::DuplicatePlay(data.index),
@@ -5231,26 +5215,17 @@ fn show_duplicate_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
             RowMenuOutcome::Nothing
         }
         _ => RowMenuOutcome::Nothing,
-    }
+    });
 }
-
-fn show_online_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
-    let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-        return RowMenuOutcome::Nothing;
-    };
-    let normal = MF_STRING;
-    let disabled = MF_STRING | MF_GRAYED;
+fn show_online_row_menu(hwnd: HWND, data: RowMenuData) {
+    let mut menu = Menu::new();
     if data.album_result {
-        append_menu_item(
-            menu,
-            normal,
-            ROW_MENU_ONLINE_ALBUM,
-            crate::i18n::tr("打开专辑"),
-        );
-        append_menu_item(menu, MF_SEPARATOR, 0, "");
-        append_menu_item(menu, normal, ROW_MENU_COPY_TITLE, crate::i18n::tr("复制专辑名"));
-        append_menu_item(menu, normal, ROW_MENU_COPY_ARTIST, crate::i18n::tr("复制歌手"));
-        return match popup_command(hwnd, menu) {
+        menu = menu
+            .item(ROW_MENU_ONLINE_ALBUM as u32, crate::i18n::tr("打开专辑"))
+            .separator()
+            .item(ROW_MENU_COPY_TITLE as u32, crate::i18n::tr("复制专辑名"))
+            .item(ROW_MENU_COPY_ARTIST as u32, crate::i18n::tr("复制歌手"));
+        queue_row_menu(hwnd, menu, move |command, _| match command {
             ROW_MENU_ONLINE_ALBUM => data
                 .album_id
                 .clone()
@@ -5264,34 +5239,22 @@ fn show_online_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
                 RowMenuOutcome::Nothing
             }
             _ => RowMenuOutcome::Nothing,
-        };
+        });
+        return;
     }
-    append_menu_item(menu, normal, ROW_MENU_PLAY, crate::i18n::tr("播放"));
-    append_menu_item(menu, normal, ROW_MENU_ONLINE_QUEUE, crate::i18n::tr("加入播放队列"));
-    append_menu_item(menu, normal, ROW_MENU_ONLINE_DOWNLOAD, crate::i18n::tr("下载"));
-    append_menu_item(menu, MF_SEPARATOR, 0, "");
-    append_menu_item(
-        menu,
-        if data.album_id.is_some() { normal } else { disabled },
-        ROW_MENU_ONLINE_ALBUM,
-        crate::i18n::tr("打开专辑"),
-    );
-    append_menu_item(
-        menu,
-        if data.artist_id.is_some() { normal } else { disabled },
-        ROW_MENU_ONLINE_ARTIST,
-        crate::i18n::tr("打开歌手"),
-    );
-    append_menu_item(menu, MF_SEPARATOR, 0, "");
-    append_menu_item(menu, normal, ROW_MENU_COPY_TITLE, crate::i18n::tr("复制歌名"));
-    append_menu_item(menu, normal, ROW_MENU_COPY_ARTIST, crate::i18n::tr("复制歌手"));
-    append_menu_item(
-        menu,
-        if data.song_id.is_some() { normal } else { disabled },
-        ROW_MENU_COPY_ID,
-        crate::i18n::tr("复制歌曲 ID"),
-    );
-    match popup_command(hwnd, menu) {
+    menu = menu
+        .item(ROW_MENU_PLAY as u32, crate::i18n::tr("播放"))
+        .item(ROW_MENU_ONLINE_QUEUE as u32, crate::i18n::tr("加入播放队列"))
+        .item(ROW_MENU_ONLINE_DOWNLOAD as u32, crate::i18n::tr("下载"))
+        .separator();
+    menu = menu_opt(menu, ROW_MENU_ONLINE_ALBUM, crate::i18n::tr("打开专辑"), data.album_id.is_some());
+    menu = menu_opt(menu, ROW_MENU_ONLINE_ARTIST, crate::i18n::tr("打开歌手"), data.artist_id.is_some());
+    menu = menu.separator();
+    menu = menu
+        .item(ROW_MENU_COPY_TITLE as u32, crate::i18n::tr("复制歌名"))
+        .item(ROW_MENU_COPY_ARTIST as u32, crate::i18n::tr("复制歌手"));
+    menu = menu_opt(menu, ROW_MENU_COPY_ID, crate::i18n::tr("复制歌曲 ID"), data.song_id.is_some());
+    queue_row_menu(hwnd, menu, move |command, _| match command {
         ROW_MENU_PLAY => RowMenuOutcome::OnlinePlay(data.index),
         ROW_MENU_ONLINE_QUEUE => RowMenuOutcome::OnlineQueue(data.index),
         ROW_MENU_ONLINE_DOWNLOAD => RowMenuOutcome::OnlineDownload(data.index),
@@ -5318,43 +5281,19 @@ fn show_online_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
             RowMenuOutcome::Nothing
         }
         _ => RowMenuOutcome::Nothing,
-    }
+    });
 }
-
 /// Context menu for one folder-browser row (folder / audio / playlist).
 /// Context menu for one discover row.
-fn show_discover_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
-    let mut at = POINT::default();
-    unsafe {
-        let _ = GetCursorPos(&mut at);
-    }
-    let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-        return RowMenuOutcome::Nothing;
-    };
-    let normal = MF_STRING;
-    append_menu_item(menu, normal, ROW_MENU_PLAY, crate::i18n::tr("播放"));
-    append_menu_item(menu, normal, ROW_MENU_ONLINE_QUEUE, crate::i18n::tr("加入播放队列"));
-    append_menu_item(menu, normal, ROW_MENU_ONLINE_DOWNLOAD, crate::i18n::tr("下载"));
-    append_menu_item(menu, MF_SEPARATOR, 0, "");
-    append_menu_item(menu, normal, ROW_MENU_COPY_TITLE, crate::i18n::tr("复制歌名"));
-    append_menu_item(menu, normal, ROW_MENU_COPY_ARTIST, crate::i18n::tr("复制歌手"));
-    let command = unsafe {
-        let _ = SetForegroundWindow(hwnd);
-        let command = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            at.x,
-            at.y,
-            None,
-            hwnd,
-            None,
-        )
-        .0 as usize;
-        let _ = DestroyMenu(menu);
-        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-        command
-    };
-    match command {
+fn show_discover_row_menu(hwnd: HWND, data: RowMenuData) {
+    let menu = Menu::new()
+        .item(ROW_MENU_PLAY as u32, crate::i18n::tr("播放"))
+        .item(ROW_MENU_ONLINE_QUEUE as u32, crate::i18n::tr("加入播放队列"))
+        .item(ROW_MENU_ONLINE_DOWNLOAD as u32, crate::i18n::tr("下载"))
+        .separator()
+        .item(ROW_MENU_COPY_TITLE as u32, crate::i18n::tr("复制歌名"))
+        .item(ROW_MENU_COPY_ARTIST as u32, crate::i18n::tr("复制歌手"));
+    queue_row_menu(hwnd, menu, move |command, _| match command {
         ROW_MENU_PLAY => RowMenuOutcome::DiscoverPlay(data.index),
         ROW_MENU_ONLINE_QUEUE => RowMenuOutcome::DiscoverQueue(data.index),
         ROW_MENU_ONLINE_DOWNLOAD => RowMenuOutcome::DiscoverDownload(data.index),
@@ -5367,19 +5306,9 @@ fn show_discover_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
             RowMenuOutcome::Nothing
         }
         _ => RowMenuOutcome::Nothing,
-    }
+    });
 }
-
-fn show_folder_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
-    let mut at = POINT::default();
-    unsafe {
-        let _ = GetCursorPos(&mut at);
-    }
-    let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-        return RowMenuOutcome::Nothing;
-    };
-    let normal = MF_STRING;
-    let disabled = MF_STRING | MF_GRAYED;
+fn show_folder_row_menu(hwnd: HWND, data: RowMenuData) {
     let play_label = if data.folder_is_dir {
         "打开文件夹"
     } else if data.folder_is_playlist {
@@ -5387,77 +5316,33 @@ fn show_folder_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
     } else {
         "播放"
     };
-    append_menu_item(
-        menu,
-        if data.file.is_some() { normal } else { disabled },
-        ROW_MENU_PLAY,
-        crate::i18n::tr(play_label),
-    );
+    let mut menu = Menu::new();
+    menu = menu_opt(menu, ROW_MENU_PLAY, crate::i18n::tr(play_label), data.file.is_some());
     if data.folder_is_dir {
-        append_menu_item(
-            menu,
-            normal,
-            ROW_MENU_ADD_LIBRARY,
-            crate::i18n::tr("加入曲库"),
-        );
+        menu = menu.item(ROW_MENU_ADD_LIBRARY as u32, crate::i18n::tr("加入曲库"));
     } else if !data.folder_is_playlist {
-        // Importing a playlist replaces the queue, so "add to queue" is only
-        // offered for plain audio files.
-        append_menu_item(
-            menu,
-            normal,
-            ROW_MENU_QUEUE_APPEND,
-            crate::i18n::tr("添加到播放队列"),
-        );
+        menu = menu.item(ROW_MENU_QUEUE_APPEND as u32, crate::i18n::tr("添加到播放队列"));
     }
-    append_menu_item(menu, MF_SEPARATOR, 0, "");
-    append_menu_item(
-        menu,
-        if data.file.is_some() { normal } else { disabled },
-        ROW_MENU_COPY_PATH,
-        crate::i18n::tr("复制路径"),
-    );
+    menu = menu.separator();
+    menu = menu_opt(menu, ROW_MENU_COPY_PATH, crate::i18n::tr("复制路径"), data.file.is_some());
     let open_label = if data.folder_is_dir {
         "在资源管理器中打开"
     } else {
         "打开文件位置"
     };
-    append_menu_item(
-        menu,
-        if data.file.is_some() { normal } else { disabled },
-        ROW_MENU_OPEN_LOCATION,
-        crate::i18n::tr(open_label),
-    );
-
-    let command = unsafe {
-        let _ = SetForegroundWindow(hwnd);
-        let command = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            at.x,
-            at.y,
-            None,
-            hwnd,
-            None,
-        )
-        .0 as usize;
-        let _ = DestroyMenu(menu);
-        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-        command
-    };
-
-    match command {
-        ROW_MENU_PLAY => return RowMenuOutcome::FolderPlay(data.index),
-        ROW_MENU_QUEUE_APPEND => return RowMenuOutcome::FolderEnqueue(data.index),
-        ROW_MENU_ADD_LIBRARY => {
-            if let Some(path) = data.file {
-                return RowMenuOutcome::FolderAddLibrary(path);
-            }
-        }
+    menu = menu_opt(menu, ROW_MENU_OPEN_LOCATION, crate::i18n::tr(open_label), data.file.is_some());
+    queue_row_menu(hwnd, menu, move |command, _| match command {
+        ROW_MENU_PLAY => RowMenuOutcome::FolderPlay(data.index),
+        ROW_MENU_QUEUE_APPEND => RowMenuOutcome::FolderEnqueue(data.index),
+        ROW_MENU_ADD_LIBRARY => match data.file {
+            Some(path) => RowMenuOutcome::FolderAddLibrary(path),
+            None => RowMenuOutcome::Nothing,
+        },
         ROW_MENU_COPY_PATH => {
             if let Some(path) = &data.file {
                 copy_to_clipboard(&path.display().to_string());
             }
+            RowMenuOutcome::Nothing
         }
         ROW_MENU_OPEN_LOCATION => {
             if let Some(path) = &data.file {
@@ -5467,12 +5352,11 @@ fn show_folder_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
                     open_file_location(path);
                 }
             }
+            RowMenuOutcome::Nothing
         }
-        _ => {}
-    }
-    RowMenuOutcome::Nothing
+        _ => RowMenuOutcome::Nothing,
+    });
 }
-
 fn apply_row_menu(hwnd: HWND, outcome: RowMenuOutcome) {
     let Some(state) = (unsafe { state_mut(hwnd) }) else {
         return;
@@ -5854,23 +5738,8 @@ fn show_track_menu(hwnd: HWND, data: TrackMenuData, at: POINT) {
             crate::i18n::tr("复制歌曲 ID"),
         );
 
-        let _ = SetForegroundWindow(hwnd);
-        let command = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            at.x,
-            at.y,
-            None,
-            hwnd,
-            None,
-        )
-        .0 as usize;
-        let _ = DestroyMenu(menu);
-        // Required workaround: the menu loop leaves the window in a state where
-        // it does not dismiss on the next outside click.
-        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-
-        match command {
+        let _ = at;
+        queue_popup_menu(hwnd, menu, move |command| match command {
             MENU_COPY_TITLE => copy_to_clipboard(&data.title),
             MENU_COPY_ARTIST => copy_to_clipboard(&data.artist),
             MENU_OPEN_LOCATION => {
@@ -5889,7 +5758,7 @@ fn show_track_menu(hwnd: HWND, data: TrackMenuData, at: POINT) {
                 }
             }
             _ => {}
-        }
+        });
     }
 }
 
@@ -5964,9 +5833,6 @@ unsafe fn legacy_cleanup(hwnd: HWND) {
         let _ = unsafe { DestroyWindow(state.edit_text_row) };
         let _ = unsafe { DestroyWindow(state.edit_folder) };
         let _ = unsafe { DestroyWindow(state.sort_list) };
-        if !state.tooltip.0.is_null() {
-            let _ = unsafe { DestroyWindow(state.tooltip) };
-        }
         unsafe {
             let _ = DeleteObject(HGDIOBJ(state.edit_font.0));
             let _ = DeleteObject(HGDIOBJ(state.edit_brush.0));
@@ -6065,18 +5931,6 @@ unsafe extern "system" fn legacy_window_proc(
                             .core
                             .handle(crate::core::app::Command::LibrarySetExtensions(text));
                         state.app.invalidate_all(hwnd);
-                    }
-                }
-                TOOLTIP_TIMER => {
-                    let _ = unsafe { KillTimer(Some(hwnd), TOOLTIP_TIMER) };
-                    if let Some(state) = unsafe { state_mut(hwnd) } {
-                        show_row_tooltip(hwnd, state);
-                    }
-                }
-                TOOLTIP_HIDE_TIMER => {
-                    let _ = unsafe { KillTimer(Some(hwnd), TOOLTIP_HIDE_TIMER) };
-                    if let Some(state) = unsafe { state_mut(hwnd) } {
-                        hide_row_tooltip(hwnd, state);
                     }
                 }
                 IDLE_TRIM_TIMER => {
@@ -7420,87 +7274,8 @@ unsafe extern "system" fn legacy_window_proc(
             } else {
                 None
             };
-            let outcome = data
-                .map(|data| show_lyrics_menu(hwnd, data))
-                .unwrap_or(LyricsMenuOutcome::Nothing);
-            match outcome {
-                LyricsMenuOutcome::Nothing => {}
-                LyricsMenuOutcome::Reload => {
-                    if let Some(state) = unsafe { state_mut(hwnd) } {
-                        state
-                            .app
-                            .core
-                            .handle(crate::core::app::Command::ReloadLyrics);
-                        state.app.invalidate(hwnd, state.app.layout.lyric_header);
-                        sync_lyrics(state, hwnd);
-                        sync_panel(state, hwnd);
-                    }
-                    unsafe { sync_timer(hwnd) };
-                }
-                LyricsMenuOutcome::Import => {
-                    let dialog = FileDialog::open()
-                        .filter(crate::i18n::tr("歌词"), "*.lrc;*.srt;*.txt");
-                    pick_file_dialog(dialog, move |path| {
-                        let Some(path) = path else { return };
-                        if let Some(state) = unsafe { state_mut(hwnd) } {
-                            state
-                                .app
-                                .core
-                                .handle(crate::core::app::Command::LoadLyricsFile(path));
-                            state.app.invalidate_all(hwnd);
-                            sync_lyrics(state, hwnd);
-                            sync_panel(state, hwnd);
-                        }
-                    });
-                }
-                LyricsMenuOutcome::Export { text, name, dir } => {
-                    let mut dialog = FileDialog::save()
-                        .filter("LRC", "*.lrc")
-                        .initial_name(name);
-                    if let Some(dir) = dir {
-                        dialog = dialog.initial_dir(dir.display().to_string());
-                    }
-                    pick_file_dialog(dialog, move |path| {
-                        let Some(mut path) = path else { return };
-                        if path.extension().is_none() {
-                            path.set_extension("lrc");
-                        }
-                        match std::fs::write(&path, text) {
-                            Ok(()) => info!("lyrics exported to {}", path.display()),
-                            Err(err) => warn!("export lyrics failed: {err}"),
-                        }
-                    });
-                }
-                LyricsMenuOutcome::Share(job) => {
-                    let mut dialog = FileDialog::save()
-                        .filter("PNG", "*.png")
-                        .initial_name(job.name.clone());
-                    if let Some(dir) = job.dir.clone() {
-                        dialog = dialog.initial_dir(dir.display().to_string());
-                    }
-                    pick_file_dialog(dialog, move |path| {
-                        let Some(mut path) = path else { return };
-                        if path.extension().is_none() {
-                            path.set_extension("png");
-                        }
-                        // GDI+ rendering + PNG encoding is deliberately off the
-                        // UI thread; the card is a pure-data snapshot.
-                        std::thread::spawn(move || {
-                            let card = crate::util::share_image::ShareCard {
-                                title: &job.title,
-                                subtitle: &job.subtitle,
-                                lines: &job.lines,
-                                highlight: job.highlight,
-                                cover: job.cover.as_deref(),
-                                accent: job.accent,
-                            };
-                            match crate::util::share_image::render_lyrics_card(&path, &card) {
-                                Ok(()) => info!("share card written to {}", path.display()),
-                                Err(err) => warn!("share card failed: {err}"),
-                            }
-                        });
-                    });
-                }
+            if let Some(data) = data {
+                show_lyrics_menu(hwnd, data);
             }
             LRESULT(0)
         }
@@ -7527,8 +7302,7 @@ unsafe extern "system" fn legacy_window_proc(
                 None
             };
             if let Some(data) = row {
-                let outcome = show_row_menu(hwnd, data);
-                apply_row_menu(hwnd, outcome);
+                show_row_menu(hwnd, data);
                 return LRESULT(0);
             }
             let menu_data = if let Some(state) = unsafe { state_mut(hwnd) } {

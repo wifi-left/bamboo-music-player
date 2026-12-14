@@ -157,6 +157,43 @@ impl Painter {
         })
     }
 
+    /// Paint directly into a caller-owned persistent back buffer. The native
+    /// host already keeps one and blits the dirty box, so drawing the dirty
+    /// rectangles into its GDI DC preserves partial repaint while removing one
+    /// full-size buffer and one BitBlt copy.
+    pub fn paint_into(
+        &mut self,
+        hwnd: HWND,
+        hdc: HDC,
+        app: &App,
+        rects: Vec<Rect>,
+    ) -> Result<()> {
+        let mut client = RECT::default();
+        let _ = unsafe { GetClientRect(hwnd, &mut client) };
+        let width = (client.right - client.left).max(0);
+        let height = (client.bottom - client.top).max(0);
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
+        let dpi = if dpi > 0.0 { dpi } else { 96.0 };
+        let scale = dpi / 96.0;
+        let full = Rect::new(0.0, 0.0, width as f32 / scale, height as f32 / scale);
+        let mut dirty = merge_rects(rects, full);
+        if dirty.is_empty() {
+            dirty.push(full);
+        }
+        let saved = unsafe { SaveDC(hdc) };
+        unsafe {
+            SetBkMode(hdc, TRANSPARENT);
+        }
+        self.draw_gdi(hdc, app, &dirty, scale, dpi);
+        unsafe {
+            let _ = RestoreDC(hdc, saved);
+        }
+        Ok(())
+    }
+
     /// Generic double-buffered paint pass: `draw` receives the back-buffer DC,
     /// the merged dirty rectangles and the DPI scale. Only the dirty bounding
     /// box is blitted, exactly like [`Painter::paint`]. Used by the standalone

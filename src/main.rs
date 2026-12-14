@@ -34,14 +34,18 @@ pub use self::core::{
     overlay_protocol, platform, playlist, radio, util, web,
 };
 
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
+use bamboo_native_ui::backend::Renderer;
+use bamboo_native_ui::{EventLoop, Host, PaintCtx, WindowBuilder, WindowHandle};
 use crossbeam_channel::Receiver;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
@@ -55,7 +59,6 @@ use windows::Win32::Graphics::Gdi::{
     GetTextMetricsW, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, LOGFONTW,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC,
     PAINTSTRUCT, ScreenToClient, SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
-    UpdateWindow,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -84,10 +87,7 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::GetCurrentProcess;
-use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow,
-    SetProcessDpiAwarenessContext,
-};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, HOT_KEY_MODIFIERS, RegisterHotKey, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
     TrackMouseEvent, UnregisterHotKey, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN,
@@ -97,37 +97,36 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDR
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CW_USEDEFAULT, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyMenu, DestroyWindow,
-    DispatchMessageW,
-    GWLP_USERDATA, GWLP_WNDPROC, GetClassNameW, GetClientRect, GetCursorPos,
+    GWLP_WNDPROC, GetClassNameW, GetClientRect, GetCursorPos,
     GetDesktopWindow,
     GetForegroundWindow,
-    GetMessageW, GetParent, GetSystemMetrics,
+    GetParent, GetSystemMetrics,
     FindWindowW,
-    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
+    GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
     GetWindowTextW,
-    HWND_TOPMOST, HMENU, IDC_ARROW, IDYES, IsIconic, IsWindowVisible, IsZoomed, KillTimer,
-    LoadCursorW,
-    LoadIconW, MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_GRAYED,
+    HWND_TOPMOST, HMENU, IDYES, IsIconic, IsWindowVisible, IsZoomed, KillTimer,
+    MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_GRAYED,
     MF_SEPARATOR, MF_STRING, MINMAXINFO,
-    MSG, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
+    MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage,
     SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOW, SW_SHOWMAXIMIZED,
     SW_SHOWMINIMIZED, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SendMessageW,
     SetForegroundWindow, SetWindowDisplayAffinity,
     SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TrackPopupMenu,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TranslateMessage,
-    UnregisterClassW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    WINDOWPLACEMENT, WNDCLASS_STYLES, WINDOW_EX_STYLE, WINDOW_STYLE, WPF_RESTORETOMAXIMIZED,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WINDOWPLACEMENT, WINDOW_EX_STYLE, WINDOW_STYLE, WPF_RESTORETOMAXIMIZED,
     WS_EX_TOPMOST, WS_POPUP,
-    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU,
-    WM_CTLCOLOREDIT, WM_DESTROY, WM_DEVICECHANGE,
+    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU,
+    WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DEVICECHANGE,
     WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HOTKEY,
-    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NULL, WM_PAINT, WM_SIZE, WM_SHOWWINDOW, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER,
+    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUSELECT,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY,
+    WM_NULL, WM_PAINT, WM_QUERYENDSESSION, WM_SETFOCUS, WM_SETCURSOR, WM_SIZE, WM_SHOWWINDOW,
+    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WM_UNINITMENUPOPUP, WM_WINDOWPOSCHANGED,
     LB_ADDSTRING, LB_GETCURSEL, LB_ITEMFROMPOINT, LB_SETCURSEL, LB_SETITEMHEIGHT, LBN_SELCHANGE,
-    WNDCLASSW, WNDPROC,
-    WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WM_CTLCOLORLISTBOX, WM_DRAWITEM,
+    WNDPROC,
+    WS_CHILD, WS_VISIBLE, WM_CTLCOLORLISTBOX, WM_DRAWITEM,
     WM_SETFONT,
 };
 use windows::UI::ViewManagement::Core::{CoreInputView, CoreInputViewKind};
@@ -169,19 +168,22 @@ const HOTKEY_BASE: usize = 0x7100;
 const SHORTCUT_COUNT: usize = 11;
 const _: () = assert!(SHORTCUT_COUNT == crate::config::ShortcutSlot::ALL.len());
 
-const ANIM_TIMER: usize = 1;
-const QUIT_TIMER: usize = 2;
+/// Win32 timer ids for the legacy shell start above the native host's own
+/// internal ids (1..=7) and its named-timer range (0x100..).
+const LEGACY_TIMER_BASE: usize = 0x2000;
+const ANIM_TIMER: usize = LEGACY_TIMER_BASE + 1;
+const QUIT_TIMER: usize = LEGACY_TIMER_BASE + 2;
 /// Debounce for the native library search EDIT.
-const SEARCH_TIMER: usize = 3;
-const EXTENSIONS_TIMER: usize = 4;
+const SEARCH_TIMER: usize = LEGACY_TIMER_BASE + 3;
+const EXTENSIONS_TIMER: usize = LEGACY_TIMER_BASE + 4;
 /// Delay before a row tooltip appears (native-like hover feel).
-const TOOLTIP_TIMER: usize = 5;
+const TOOLTIP_TIMER: usize = LEGACY_TIMER_BASE + 5;
 /// Auto-hide a tooltip that stays open while the cursor rests on one row.
-const TOOLTIP_HIDE_TIMER: usize = 6;
+const TOOLTIP_HIDE_TIMER: usize = LEGACY_TIMER_BASE + 6;
 /// Low-frequency idle check for optional working-set trimming.
-const IDLE_TRIM_TIMER: usize = 7;
+const IDLE_TRIM_TIMER: usize = LEGACY_TIMER_BASE + 7;
 /// Gamepad button sampling; only runs while a controller is connected.
-const GAMEPAD_TIMER: usize = 8;
+const GAMEPAD_TIMER: usize = LEGACY_TIMER_BASE + 8;
 /// Shell integration (SMTC/notifications/jump list/registry) cadence. It does
 /// not need to run at the animation frame rate.
 const SYSTEM_SYNC_INTERVAL: Duration = Duration::from_millis(250);
@@ -486,6 +488,7 @@ struct State {
     gamepad_interval: u32,
 }
 
+#[derive(Clone)]
 struct Mode {
     self_test: bool,
     bench: Option<f32>,
@@ -804,89 +807,267 @@ fn parse_mode() -> Mode {
     }
 }
 
-fn run() -> windows::core::Result<u8> {
-    let mode = parse_mode();
+/// Result of a closed main window, handed back to [`run`] after the event loop.
+struct RunSummary {
+    ticks: u64,
+    frames: u64,
+    paint_nanos: u128,
+    painted: bool,
+    bench: Option<f32>,
+    started: Instant,
+}
 
-    // Single-instance guard runs before any window exists. A second launch
-    // forwards its command line (files, jump-list actions) to the running
-    // player and exits; `--bench`/`--self-test` stay independent.
-    if mode.bench.is_none() && !mode.self_test {
-        let paths = crate::core::config::Paths::discover();
-        let settings = crate::core::config::load_settings(&paths.settings_file);
-        if !settings.window.allow_multiple_instances && single_instance::already_running() {
-            let args: Vec<OsString> = std::env::args_os()
-                .skip(1)
-                .filter(|arg| {
-                    let text = arg.to_string_lossy();
-                    !text.starts_with("--bench") && !text.starts_with("--self-test")
-                })
-                .collect();
-            let forwarded = ipc::send_to_existing(&args);
-            info!("another instance is running (forwarded={forwarded}); exiting");
-            return Ok(0);
+/// Shared between the main `Host` and [`run`] so startup errors and bench
+/// numbers survive the window's destruction.
+#[derive(Default)]
+struct MainOutcome {
+    summary: Option<RunSummary>,
+    error: Option<String>,
+}
+
+/// The native host adapter for the staged migration. Until the pages move to
+/// `Ui` widgets, the crate owns the window/message loop and this adapter
+/// forwards the legacy shell messages to the old window procedure while the
+/// existing painter draws through the crate's GDI back buffer.
+struct MainHost {
+    mode: Option<Mode>,
+    hwnd: Option<HWND>,
+    outcome: Rc<RefCell<MainOutcome>>,
+}
+
+impl MainHost {
+    fn current_hwnd(&self) -> Option<HWND> {
+        self.hwnd
+    }
+}
+
+fn crate_handles_main_message(message: u32) -> bool {
+    matches!(
+        message,
+        WM_NCCREATE
+            | WM_NCDESTROY
+            | WM_CREATE
+            | WM_PAINT
+            | WM_ERASEBKGND
+            | WM_SIZE
+            | WM_DPICHANGED
+            | WM_SHOWWINDOW
+            | WM_ACTIVATE
+            | WM_WINDOWPOSCHANGED
+            | WM_MOVE
+            | WM_GETMINMAXINFO
+            | WM_CLOSE
+            | WM_DESTROY
+            | WM_SYSCOMMAND
+            | WM_QUERYENDSESSION
+            | WM_SETFOCUS
+            | WM_KILLFOCUS
+            | WM_SETCURSOR
+            | WM_CAPTURECHANGED
+            | WM_MENUSELECT
+            | WM_UNINITMENUPOPUP
+    )
+}
+
+impl Host for MainHost {
+    fn paint(&mut self, ctx: &mut PaintCtx<'_>) {
+        let Some(hwnd) = self.current_hwnd() else {
+            return;
+        };
+        let Some(state) = (unsafe { state_mut(hwnd) }) else {
+            return;
+        };
+        let Some(raw_dc) = ctx.canvas.raw_gdi_dc() else {
+            return;
+        };
+        let hdc = HDC(raw_dc as *mut _);
+        let mut rects = state.app.take_dirty();
+        for rect in ctx.dirty {
+            rects.push(Rect::new(rect.left, rect.top, rect.right, rect.bottom));
+        }
+        let started = Instant::now();
+        match state.painter.paint_into(hwnd, hdc, &state.app, rects) {
+            Ok(()) => state.painted = true,
+            Err(err) => warn!("paint failed: {err}"),
+        }
+        state.app.record_frame(started.elapsed().as_nanos());
+    }
+
+    fn message_hook(
+        &mut self,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        window: &mut WindowHandle<'_>,
+    ) -> Option<isize> {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        if message == WM_TIMER {
+            // Named crate timers live below the legacy base; only ours are
+            // routed to the old window procedure.
+            if wparam < LEGACY_TIMER_BASE {
+                return None;
+            }
+            return Some(unsafe {
+                legacy_window_proc(hwnd, message, WPARAM(wparam), LPARAM(lparam))
+            }
+            .0);
+        }
+        if crate_handles_main_message(message) {
+            return None;
+        }
+        // The crate window class registers CS_DBLCLKS; treat every second press
+        // as a normal click so rapid control clicks are never swallowed.
+        let routed = if message == WM_LBUTTONDBLCLK {
+            WM_LBUTTONDOWN
+        } else {
+            message
+        };
+        Some(unsafe { legacy_window_proc(hwnd, routed, WPARAM(wparam), LPARAM(lparam)) }.0)
+    }
+
+    fn resize(&mut self, _size: bamboo_native_ui::Size, _dpi: f32, window: &mut WindowHandle<'_>) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            let mut client = RECT::default();
+            let _ = unsafe { GetClientRect(hwnd, &mut client) };
+            let width = (client.right - client.left).max(1) as u32;
+            let height = (client.bottom - client.top).max(1) as u32;
+            let dpi = unsafe { GetDpiForWindow(hwnd) };
+            let dpi = if dpi > 0 { dpi as f32 } else { 96.0 };
+            state.app.set_metrics(width, height, dpi);
+            state.painter.resize(width, height, dpi);
+            sync_lyrics(state, hwnd);
+            sync_panel(state, hwnd);
+            sync_edit_boxes(state, hwnd);
+            state.app.invalidate_all(hwnd);
+            if !state.app.window_visible && !unsafe { IsIconic(hwnd) }.as_bool() {
+                state.app.restore_visibility(hwnd);
+            }
+        }
+        unsafe { sync_timer(hwnd) };
+    }
+
+    fn dpi_changed(&mut self, _dpi: f32, window: &mut WindowHandle<'_>) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        let Some(state) = (unsafe { state_mut(hwnd) }) else {
+            return;
+        };
+        state.app.reset_visibility();
+        state.painter.dpi_changed();
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        let dpi = if dpi > 0 { dpi as f32 } else { 96.0 };
+        let font = create_edit_font(dpi);
+        unsafe {
+            for edit in [
+                state.edit,
+                state.edit_extensions,
+                state.edit_number,
+                state.edit_text_row,
+                state.edit_folder,
+            ] {
+                SendMessageW(
+                    edit,
+                    WM_SETFONT,
+                    Some(WPARAM(font.0 as usize)),
+                    Some(LPARAM(1)),
+                );
+                set_edit_margins(edit, dpi);
+            }
+            let _ = DeleteObject(HGDIOBJ(state.edit_font.0));
+            let item_height = (crate::layout::SORT_ITEM_HEIGHT * dpi / 96.0).round() as isize;
+            SendMessageW(
+                state.sort_list,
+                LB_SETITEMHEIGHT,
+                Some(WPARAM(0)),
+                Some(LPARAM(item_height)),
+            );
+            SendMessageW(
+                state.sort_list,
+                WM_SETFONT,
+                Some(WPARAM(font.0 as usize)),
+                Some(LPARAM(1)),
+            );
+        }
+        state.edit_font = font;
+        sync_edit_boxes(state, hwnd);
+        sync_lyrics(state, hwnd);
+        sync_panel(state, hwnd);
+        state.app.invalidate_all(hwnd);
+    }
+
+    fn started(&mut self, window: &mut WindowHandle<'_>) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        self.hwnd = Some(hwnd);
+        let Some(mode) = self.mode.take() else {
+            return;
+        };
+        if let Err(err) = start_main(hwnd, mode) {
+            self.outcome.borrow_mut().error = Some(err.to_string());
+            window.quit(1);
         }
     }
 
+    fn visibility_changed(&mut self, visible: bool, window: &mut WindowHandle<'_>) {
+        if !visible {
+            return;
+        }
+        let hwnd = HWND(window.hwnd() as *mut _);
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            restore_window(state, hwnd);
+        }
+    }
+
+    fn activated(&mut self, active: bool, window: &mut WindowHandle<'_>) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            if !active {
+                state.app.clear_hover(hwnd);
+                clear_row_tooltip(hwnd, state);
+            } else {
+                restore_window(state, hwnd);
+            }
+        }
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            sync_gamepad(state, hwnd);
+        }
+        unsafe { sync_timer(hwnd) };
+    }
+
+    fn close_requested(
+        &mut self,
+        reason: bamboo_native_ui::CloseReason,
+        window: &mut WindowHandle<'_>,
+    ) -> bool {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        main_close_allowed(hwnd, reason)
+    }
+
+    fn destroying(&mut self, window: &mut WindowHandle<'_>) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        unsafe { legacy_cleanup(hwnd) };
+    }
+
+    fn destroy(&mut self) {
+        let Some(hwnd) = self.hwnd.take() else {
+            return;
+        };
+        if let Some(state) = unsafe { take_state(hwnd) } {
+            self.outcome.borrow_mut().summary = Some(RunSummary {
+                ticks: state.app.ticks,
+                frames: state.app.frames,
+                paint_nanos: state.app.paint_nanos,
+                painted: state.painted,
+                bench: state.bench,
+                started: state.started,
+            });
+        }
+    }
+}
+
+/// Build the child controls, model and state after the crate window exists.
+fn start_main(hwnd: HWND, mode: Mode) -> windows::core::Result<()> {
+    let hinstance = unsafe { HINSTANCE(GetModuleHandleW(None)?.0) };
     unsafe {
-        if let Err(err) = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-        {
-            warn!("per-monitor DPI awareness unavailable: {err}");
-        }
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        // OLE is required for RegisterDragDrop (live drag preview + standard
-        // drag image). It shares the STA initialized above.
-        if let Err(err) = OleInitialize(None) {
-            warn!("OLE initialization unavailable: {err}");
-        }
-        // MFC-style visual styles: the manifest already pulls in
-        // Microsoft.Windows.Common-Controls 6.0.0.0; this registers the
-        // standard/Win95 classes before any child window is created.
-        let common_controls = INITCOMMONCONTROLSEX {
-            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES,
-        };
-        let _ = InitCommonControlsEx(&common_controls);
-
-        let hinstance = HINSTANCE(GetModuleHandleW(None)?.0);
-        let class_name = w!("BambooMusicPlayerNative");
-        // The icon is embedded by build.rs with resource id 1; the class needs
-        // it explicitly, otherwise the title bar shows the generic icon.
-        let icon = LoadIconW(Some(hinstance), windows::core::PCWSTR(1 as *const u16))
-            .unwrap_or_default();
-        let window_class = WNDCLASSW {
-            // No CS_DBLCLKS: every press is a normal click, so rapid
-            // next/play/shuffle clicks are never swallowed by the system
-            // double-click window.
-            style: WNDCLASS_STYLES(0),
-            hInstance: hinstance,
-            hIcon: icon,
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hbrBackground: HBRUSH(std::ptr::null_mut()),
-            lpszClassName: class_name,
-            lpfnWndProc: Some(window_proc),
-            ..Default::default()
-        };
-        if RegisterClassW(&window_class) == 0 {
-            return Err(windows::core::Error::from_thread());
-        }
-
-        let scale = GetDpiForSystem() as f32 / 96.0;
-        let width = (1024.0 * scale) as i32;
-        let height = (680.0 * scale) as i32;
-        let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            class_name,
-            w!("Bamboo Music Player"),
-            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            width,
-            height,
-            None,
-            None,
-            Some(hinstance),
-            None,
-        )?;
         info!("main window created");
         DragAcceptFiles(hwnd, true);
 
@@ -1326,7 +1507,8 @@ fn run() -> windows::core::Result<u8> {
             last_input: Instant::now(),
             last_trim: Instant::now(),
         });
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+        MAIN_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+        MAIN_STATE.store(Box::into_raw(state) as isize, Ordering::Relaxed);
         if let Some(state) = state_mut(hwnd) {
             state.drop_target = drop_target::install(hwnd);
             sync_tray(state);
@@ -1387,9 +1569,10 @@ fn run() -> windows::core::Result<u8> {
             let _ = SetForegroundWindow(hwnd);
         }
         let _ = InvalidateRect(Some(hwnd), None, false);
-        let _ = UpdateWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
         if let Some(state) = state_mut(hwnd) {
+            restore_window(state, hwnd);
+            sync_gamepad(state, hwnd);
             sync_lyrics(state, hwnd);
             sync_panel(state, hwnd);
             sync_overlays(state, hwnd);
@@ -1430,71 +1613,135 @@ fn run() -> windows::core::Result<u8> {
             }
             None => {}
         }
+    }
+    Ok(())
+}
 
-        let mut message = MSG::default();
-        loop {
-            let result = GetMessageW(&mut message, None, 0, 0);
-            if result.0 == 0 || result.0 == -1 {
-                break;
-            }
-            let _ = TranslateMessage(&message);
-            DispatchMessageW(&message);
+fn run() -> windows::core::Result<u8> {
+    let mode = parse_mode();
+
+    // Single-instance guard runs before any window exists. A second launch
+    // forwards its command line (files, jump-list actions) to the running
+    // player and exits; `--bench`/`--self-test` stay independent.
+    if mode.bench.is_none() && !mode.self_test {
+        let paths = crate::core::config::Paths::discover();
+        let settings = crate::core::config::load_settings(&paths.settings_file);
+        if !settings.window.allow_multiple_instances && single_instance::already_running() {
+            let args: Vec<OsString> = std::env::args_os()
+                .skip(1)
+                .filter(|arg| {
+                    let text = arg.to_string_lossy();
+                    !text.starts_with("--bench") && !text.starts_with("--self-test")
+                })
+                .collect();
+            let forwarded = ipc::send_to_existing(&args);
+            info!("another instance is running (forwarded={forwarded}); exiting");
+            return Ok(0);
         }
+    }
 
-        let state = take_state(hwnd);
-        let _ = UnregisterClassW(class_name, Some(hinstance));
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // OLE is required for RegisterDragDrop (live drag preview + standard
+        // drag image). It shares the STA initialized above.
+        if let Err(err) = OleInitialize(None) {
+            warn!("OLE initialization unavailable: {err}");
+        }
+        // MFC-style visual styles: the manifest already pulls in
+        // Microsoft.Windows.Common-Controls 6.0.0.0; this registers the
+        // standard/Win95 classes before any child window is created.
+        let common_controls = INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES,
+        };
+        let _ = InitCommonControlsEx(&common_controls);
+    }
+
+    let outcome = Rc::new(RefCell::new(MainOutcome::default()));
+    let host = MainHost {
+        mode: Some(mode.clone()),
+        hwnd: None,
+        outcome: outcome.clone(),
+    };
+    let mut event_loop = EventLoop::new();
+    event_loop.create(
+        WindowBuilder::new(host)
+            .title("Bamboo Music Player")
+            .size(1024.0, 680.0)
+            .min_size(640.0, 460.0)
+            .icon_resource(1)
+            .renderer(Renderer::Gdi)
+            .start_visible(false)
+            .system_drop_target(false),
+    )?;
+    let _ = event_loop.run()?;
+    unsafe {
         OleUninitialize();
         CoUninitialize();
+    }
 
-        let ticks = state.as_ref().map(|state| state.app.ticks).unwrap_or(0);
-        let (frames, avg_paint_us, painted, bench) = match &state {
-            Some(state) => {
-                let frames = state.app.frames;
-                let avg = if frames > 0 {
-                    (state.app.paint_nanos / frames as u128 / 1000) as u64
-                } else {
-                    0
-                };
-                (frames, avg, state.painted, state.bench)
-            }
-            None => (0, 0, false, None),
-        };
-        let (private_mb, ws_mb) = mem_stats();
-        let wall = state
-            .as_ref()
-            .map(|state| state.started.elapsed().as_secs_f32())
-            .unwrap_or(0.0);
+    let outcome = outcome.borrow();
+    if let Some(error) = &outcome.error {
+        eprintln!("bamboo-music-player: fatal error: {error}");
+        return Ok(1);
+    }
+    let summary = outcome.summary.as_ref();
+    let ticks = summary.map(|state| state.ticks).unwrap_or(0);
+    let (frames, avg_paint_us, painted, bench) = match summary {
+        Some(state) => {
+            let frames = state.frames;
+            let avg = if frames > 0 {
+                (state.paint_nanos / frames as u128 / 1000) as u64
+            } else {
+                0
+            };
+            (frames, avg, state.painted, state.bench)
+        }
+        None => (0, 0, false, None),
+    };
+    let (private_mb, ws_mb) = mem_stats();
+    let wall = summary
+        .map(|state| state.started.elapsed().as_secs_f32())
+        .unwrap_or(0.0);
 
-        if let Some(seconds) = bench {
-            println!(
-                "bench {seconds:.1}s (wall {wall:.1}s): ticks={ticks}, frames={frames}, avg_paint={avg_paint_us}us, private={private_mb:.1}MB ws={ws_mb:.1}MB"
-            );
-        }
-        if mode.self_test {
-            println!("bamboo-music-player self-test: painted={painted}, frames={frames}");
-        }
+    if let Some(seconds) = bench {
+        println!(
+            "bench {seconds:.1}s (wall {wall:.1}s): ticks={ticks}, frames={frames}, avg_paint={avg_paint_us}us, private={private_mb:.1}MB ws={ws_mb:.1}MB"
+        );
+    }
+    if mode.self_test {
+        println!("bamboo-music-player self-test: painted={painted}, frames={frames}");
+    }
 
-        if mode.self_test && !painted {
-            Ok(1)
-        } else {
-            Ok(0)
-        }
+    if mode.self_test && !painted {
+        Ok(1)
+    } else {
+        Ok(0)
     }
 }
 
+/// The main window's `HWND` and `State` pointer. The crate host owns the
+/// window's `GWLP_USERDATA` slot for its own state, so the legacy shell keeps
+/// its pointer in process-wide atomics (single main window, UI thread only).
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+static MAIN_STATE: AtomicIsize = AtomicIsize::new(0);
+
 unsafe fn take_state(hwnd: HWND) -> Option<Box<State>> {
-    let pointer = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut State;
+    if hwnd.0 as isize != MAIN_HWND.load(Ordering::Relaxed) {
+        return None;
+    }
+    let pointer = MAIN_STATE.swap(0, Ordering::Relaxed) as *mut State;
     if pointer.is_null() {
         return None;
     }
-    unsafe {
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        Some(Box::from_raw(pointer))
-    }
+    unsafe { Some(Box::from_raw(pointer)) }
 }
 
 unsafe fn state_mut<'a>(hwnd: HWND) -> Option<&'a mut State> {
-    let pointer = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut State;
+    if hwnd.0 as isize != MAIN_HWND.load(Ordering::Relaxed) {
+        return None;
+    }
+    let pointer = MAIN_STATE.load(Ordering::Relaxed) as *mut State;
     unsafe { pointer.as_mut() }
 }
 
@@ -1622,7 +1869,6 @@ fn repaint_region_now(hwnd: HWND, area: crate::layout::Rect, scale: f32) {
         bottom: (area.bottom * scale).ceil() as i32,
     };
     let _ = unsafe { InvalidateRect(Some(hwnd), Some(&rect), false) };
-    let _ = unsafe { UpdateWindow(hwnd) };
 }
 
 fn track_mouse_leave(hwnd: HWND) {
@@ -5264,7 +5510,96 @@ fn show_track_menu(hwnd: HWND, data: TrackMenuData, at: POINT) {
     }
 }
 
-unsafe extern "system" fn window_proc(
+
+/// Close-request policy shared by the crate host callback and the legacy
+/// window procedure. Returns whether the window should be destroyed.
+fn main_close_allowed(hwnd: HWND, reason: bamboo_native_ui::CloseReason) -> bool {
+    // Closing to the tray must remember the placement too, not only the tray
+    // Quit path.
+    remember_main_window(hwnd);
+    if matches!(reason, bamboo_native_ui::CloseReason::System) {
+        return true;
+    }
+    let (quit, behavior) = unsafe { state_mut(hwnd) }
+        .map(|state| {
+            let quit = state
+                .tray
+                .as_ref()
+                .map(|tray| tray.take_quit_request())
+                .unwrap_or(false);
+            (quit, state.app.core.settings.window.close_behavior)
+        })
+        .unwrap_or((false, crate::config::CloseBehavior::Tray));
+    if quit {
+        return true;
+    }
+    match behavior {
+        crate::config::CloseBehavior::Exit => true,
+        crate::config::CloseBehavior::Tray => {
+            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            false
+        }
+        crate::config::CloseBehavior::Ask => {
+            let message: Vec<u16> = "退出 Bamboo Music Player？\r\n选择“否”将最小化到托盘。"
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let answer = unsafe {
+                MessageBoxW(
+                    Some(hwnd),
+                    PCWSTR(message.as_ptr()),
+                    w!("Bamboo Music Player"),
+                    MB_YESNO | MB_ICONQUESTION,
+                )
+            };
+            if answer == IDYES {
+                true
+            } else {
+                let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+                false
+            }
+        }
+    }
+}
+
+/// Destroy-time cleanup for the legacy shell (timers, children, brushes and
+/// persisted state). The crate event loop owns the quit signal itself.
+unsafe fn legacy_cleanup(hwnd: HWND) {
+    let _ = unsafe { RevokeDragDrop(hwnd) };
+    let _ = unsafe { KillTimer(Some(hwnd), ANIM_TIMER) };
+    let _ = unsafe { KillTimer(Some(hwnd), QUIT_TIMER) };
+    let _ = unsafe { KillTimer(Some(hwnd), SEARCH_TIMER) };
+    let _ = unsafe { KillTimer(Some(hwnd), EXTENSIONS_TIMER) };
+    let _ = unsafe { KillTimer(Some(hwnd), TOOLTIP_TIMER) };
+    let _ = unsafe { KillTimer(Some(hwnd), TOOLTIP_HIDE_TIMER) };
+    let _ = unsafe { KillTimer(Some(hwnd), IDLE_TRIM_TIMER) };
+    let _ = unsafe { KillTimer(Some(hwnd), GAMEPAD_TIMER) };
+    sync_shutdown_shortcuts(hwnd);
+    if let Some(state) = unsafe { state_mut(hwnd) } {
+        // `take_state` cannot read GWLP_USERDATA after the window is
+        // destroyed, so AppCore::drop never runs on a normal exit.
+        // Persist session/settings here while the window still exists.
+        state.app.core.save_now();
+        state.lyrics_editor = None;
+        state.lyrics_window = None;
+        let _ = unsafe { DestroyWindow(state.edit) };
+        let _ = unsafe { DestroyWindow(state.edit_extensions) };
+        let _ = unsafe { DestroyWindow(state.edit_number) };
+        let _ = unsafe { DestroyWindow(state.edit_text_row) };
+        let _ = unsafe { DestroyWindow(state.edit_folder) };
+        let _ = unsafe { DestroyWindow(state.sort_list) };
+        if !state.tooltip.0.is_null() {
+            let _ = unsafe { DestroyWindow(state.tooltip) };
+        }
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(state.edit_font.0));
+            let _ = DeleteObject(HGDIOBJ(state.edit_brush.0));
+            let _ = DeleteObject(HGDIOBJ(state.list_brush.0));
+        }
+    }
+}
+
+unsafe extern "system" fn legacy_window_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
@@ -7061,51 +7396,11 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_CLOSE => {
-            // Closing to the tray must remember the placement too, not only
-            // the tray Quit path.
-            remember_main_window(hwnd);
-            let (quit, behavior) = unsafe { state_mut(hwnd) }
-                .map(|state| {
-                    let quit = state
-                        .tray
-                        .as_ref()
-                        .map(|tray| tray.take_quit_request())
-                        .unwrap_or(false);
-                    (quit, state.app.core.settings.window.close_behavior)
-                })
-                .unwrap_or((false, crate::config::CloseBehavior::Tray));
-            if quit {
-                let _ = unsafe { DestroyWindow(hwnd) };
-                return LRESULT(0);
+            if main_close_allowed(hwnd, bamboo_native_ui::CloseReason::User) {
+                unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+            } else {
+                LRESULT(0)
             }
-            match behavior {
-                crate::config::CloseBehavior::Exit => {
-                    let _ = unsafe { DestroyWindow(hwnd) };
-                }
-                crate::config::CloseBehavior::Tray => {
-                    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-                }
-                crate::config::CloseBehavior::Ask => {
-                    let message: Vec<u16> = "退出 Bamboo Music Player？\r\n选择“否”将最小化到托盘。"
-                        .encode_utf16()
-                        .chain([0])
-                        .collect();
-                    let answer = unsafe {
-                        MessageBoxW(
-                            Some(hwnd),
-                            PCWSTR(message.as_ptr()),
-                            w!("Bamboo Music Player"),
-                            MB_YESNO | MB_ICONQUESTION,
-                        )
-                    };
-                    if answer == IDYES {
-                        let _ = unsafe { DestroyWindow(hwnd) };
-                    } else {
-                        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-                    }
-                }
-            }
-            LRESULT(0)
         }
         WM_SYSCOMMAND => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
         WM_COMMAND => {
@@ -7303,37 +7598,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_ERASEBKGND => LRESULT(1),
         WM_DESTROY => {
-            unsafe {
-                let _ = RevokeDragDrop(hwnd);
-            }
-            let _ = unsafe { KillTimer(Some(hwnd), ANIM_TIMER) };
-            let _ = unsafe { KillTimer(Some(hwnd), QUIT_TIMER) };
-            let _ = unsafe { KillTimer(Some(hwnd), SEARCH_TIMER) };
-            let _ = unsafe { KillTimer(Some(hwnd), EXTENSIONS_TIMER) };
-            let _ = unsafe { KillTimer(Some(hwnd), TOOLTIP_TIMER) };
-            let _ = unsafe { KillTimer(Some(hwnd), TOOLTIP_HIDE_TIMER) };
-            let _ = unsafe { KillTimer(Some(hwnd), GAMEPAD_TIMER) };
-            sync_shutdown_shortcuts(hwnd);
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                // `take_state` cannot read GWLP_USERDATA after the window is
-                // destroyed, so AppCore::drop never runs on a normal exit.
-                // Persist session/settings here while the window still exists.
-                state.app.core.save_now();
-                state.lyrics_editor = None;
-                state.lyrics_window = None;
-                let _ = unsafe { DestroyWindow(state.edit) };
-                let _ = unsafe { DestroyWindow(state.edit_extensions) };
-                let _ = unsafe { DestroyWindow(state.edit_number) };
-                let _ = unsafe { DestroyWindow(state.sort_list) };
-                if !state.tooltip.0.is_null() {
-                    let _ = unsafe { DestroyWindow(state.tooltip) };
-                }
-                unsafe {
-                    let _ = DeleteObject(HGDIOBJ(state.edit_font.0));
-                    let _ = DeleteObject(HGDIOBJ(state.edit_brush.0));
-                    let _ = DeleteObject(HGDIOBJ(state.list_brush.0));
-                }
-            }
+            unsafe { legacy_cleanup(hwnd) };
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }

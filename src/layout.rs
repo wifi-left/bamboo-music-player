@@ -25,7 +25,6 @@ pub use bamboo_native_ui::geometry::Rect;
 pub struct Layout {
     pub size: (f32, f32),
     pub sidebar: Rect,
-    pub logo: Rect,
     pub nav: [Rect; NAV_ITEMS],
     /// Clipped area the navigation list scrolls inside; the version footer
     /// below it is never covered.
@@ -105,7 +104,6 @@ pub struct Layout {
     pub repeat: Rect,
     /// Volume track; empty when the window is too narrow for a slider.
     pub volume_slider: Rect,
-    pub volume_hit: Rect,
     pub mute: Rect,
     /// Opens the playback settings flyout (speed / equalizer / pitch).
     pub player_settings: Rect,
@@ -474,7 +472,6 @@ pub fn compute_with(width: f32, height: f32, big_lyrics: bool, visualizer_visibl
     let body_height = (height - PLAYER_HEIGHT).max(1.0);
 
     let sidebar = Rect::new(0.0, 0.0, SIDEBAR_WIDTH, body_height);
-    let logo = Rect::new(20.0, 20.0, SIDEBAR_WIDTH - 16.0, 48.0);
     let mut nav = [Rect::default(); NAV_ITEMS];
     // Keep the historical 38 DIP rhythm and reserve the footer row. When the
     // window is too short for all 11 items, the list scrolls inside
@@ -875,11 +872,6 @@ pub fn compute_with(width: f32, height: f32, big_lyrics: bool, visualizer_visibl
         Rect::default()
     };
     let _ = right;
-    let volume_hit = if volume_slider.width() > 0.0 {
-        volume_slider.inflate(8.0, 8.0)
-    } else {
-        Rect::default()
-    };
 
     let progress = Rect::new(
         78.0,
@@ -1026,7 +1018,6 @@ pub fn compute_with(width: f32, height: f32, big_lyrics: bool, visualizer_visibl
         nav_viewport,
         nav_scrollbar,
         nav_content_height,
-        logo,
         nav,
         content,
         header,
@@ -1083,7 +1074,6 @@ pub fn compute_with(width: f32, height: f32, big_lyrics: bool, visualizer_visibl
         next,
         repeat,
         volume_slider,
-        volume_hit,
         mute,
         player_settings,
         mini_player,

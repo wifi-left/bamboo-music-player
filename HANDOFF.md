@@ -10,10 +10,10 @@
 `.gitignore` 中忽略）：`spec.md` 与 `issues/01`–`14`。决策见 `GLOSSARY.md`
 与 `docs/adr/0001`–`0005`。
 
-- 子模块：`native-ui/`（remote `bamboo-rust-native-ui`）。工作树在 `2a45259`
-  （含 4 个本地未 push 提交：`bbfd74a` + 3 个 M9 宿主扩展提交）；父项目
-  gitlink 已本地更新到该提交，但 native-ui 提交**暂不 push**，交付时由用户
-  决定。
+- 子模块：`native-ui/`（remote `bamboo-rust-native-ui`）。工作树在 `6e0f4cc`
+  （含 6 个本地未 push 提交：`bbfd74a` + M9 宿主扩展/平台层/tooltip 提交 +
+  `6e0f4cc`）；父项目 gitlink 已本地更新到该提交，但 native-ui 提交**暂不 push**，
+  交付时由用户决定。
 - 已完成：票据 01（基线记录与 `bamboo-native-ui` path 依赖接入，默认 `gdi`
   feature）、票据 02（主窗口混合宿主接管：`WindowBuilder`/`Host`/`EventLoop`
   接管主窗口与消息循环，旧窗口过程经 `message_hook` 托管，旧绘制经
@@ -41,14 +41,29 @@
     `wgpu`/`ash`。
   - 票据 02 后：build 0 warning、273 tests、self-test 通过；`--bench 3`
     avg_paint≈443–499us，private≈8.0MB（旧绘制缓冲合并到 crate 后缓冲）。
+  - 票据 07 后：主窗口侧栏/页头标题区/播放条控件改由 crate `Ui` 承载
+    （`src/shell.rs`：导航项、播放条图标按钮、音量/进度 `Slider`、封面/曲名、
+    时间、toast、侧栏滚动条）；页面控制仍走旧绘制，但以不可见代理 Widget
+    镜像进同一 `Ui` 焦点顺序/焦点环/UIA；旧 `Target` 外壳分支、`paint.rs`
+    的外壳绘制与旧主窗口 UIA 树已删除；OLE 文件拖放改由 crate `Host` 回调
+    接管并删除 `src/drop_target.rs`；crate 增加 `Slider::set_step` 与
+    `Ui::clear_focus`。`cargo build` 0 warning；根 `cargo test` 275 passed /
+    0 failed / 6 ignored；`cargo test -p bamboo-native-ui --lib` 656 passed；
+    `--self-test` painted=true, frames=1；`--bench 3` ticks=123 frames=120
+    avg_paint=395us private=7.8MB ws=32.0MB；桌面截屏验证了侧栏切页与播放/暂停
+    点击后的界面重绘。
 
 ## 2. 待实机验证（功能已实现，未人工确认）
 
 - 中文 / 日文 IME（原生 `EDIT` 未改动）。
 - 混合 DPI 多显示器。
 - 睡眠唤醒 / 音频设备切换 / 长时间播放。
-- Explorer 真实 OLE 拖放（`RegisterDragDrop`/`IDropTarget` 已接，未手工从
-  资源管理器拖入）。
+- Explorer 真实 OLE 拖放（票据 07 已改为 crate `Host::drag_*`/`files_dropped`
+  平台层，未手工从资源管理器拖入）。
+- 键盘 Tab/方向焦点环与手柄界面导航（票据 07 已接到 crate `Ui`，当前测试机
+  前台是游戏窗口，未完成人工按键/手柄实操）。
+- 主窗口 UIA 树（已改用 crate `Host::a11y_nodes` 提供，未用读屏或 UIA 检查
+  工具确认节点/焦点事件）。
 
 这四项来自 §27.7 / §28.11 的验证表，之后没有新记录；代码侧没有已知阻塞。
 

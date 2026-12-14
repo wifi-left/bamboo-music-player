@@ -13,7 +13,6 @@ mod accessibility;
 mod app;
 mod core;
 mod demo;
-mod drop_target;
 mod gamepad;
 mod layout;
 mod lyrics_editor_window;
@@ -23,6 +22,7 @@ mod lyrics_window;
 mod overlay_host;
 mod player_panel;
 mod paint;
+mod shell;
 mod shortcuts;
 mod theme;
 mod ui;
@@ -71,7 +71,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
-use windows::Win32::System::Ole::{IDropTarget, OleInitialize, OleUninitialize, RevokeDragDrop};
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
@@ -94,7 +94,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL,
     VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
 };
-use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ShellExecuteW};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyMenu, DestroyWindow,
@@ -160,6 +160,7 @@ use crate::player_panel::{
     ACTION_TOGGLE_PITCH, PlayerPanel, WM_APP_PLAYER_ACTION,
 };
 use crate::paint::Painter;
+use crate::shell::ShellMsg;
 
 /// Number of global shortcut slots; order matches `ShortcutSlot::ALL`.
 const SHORTCUT_COUNT: usize = 11;
@@ -447,8 +448,7 @@ struct State {
     tooltip_row: Option<usize>,
     /// Settings row the tooltip target describes (long values only).
     tooltip_setting: Option<usize>,
-    /// Keeps the registered OLE drop target alive for the window lifetime.
-    drop_target: Option<IDropTarget>,
+    shell: crate::shell::ShellUi,
     edit_font: HFONT,
     edit_brush: HBRUSH,
     list_brush: HBRUSH,
@@ -845,6 +845,8 @@ fn crate_handles_main_message(message: u32) -> bool {
             | WM_WINDOWPOSCHANGED
             | WM_MOVE
             | WM_GETMINMAXINFO
+            | WM_GETOBJECT
+            | WM_DROPFILES
             | WM_CLOSE
             | WM_DESTROY
             | WM_SYSCOMMAND
@@ -880,6 +882,8 @@ impl Host for MainHost {
             Ok(()) => state.painted = true,
             Err(err) => warn!("paint failed: {err}"),
         }
+        state.shell.sync_view(&state.app);
+        state.shell.ui.paint(ctx);
         state.app.record_frame(started.elapsed().as_nanos());
     }
 
@@ -898,7 +902,7 @@ impl Host for MainHost {
                 return None;
             }
             let result = unsafe {
-                legacy_window_proc(hwnd, message, WPARAM(wparam), LPARAM(lparam))
+                legacy_window_proc(hwnd, message, WPARAM(wparam), LPARAM(lparam), window)
             }
             .0;
             flush_window_requests(window);
@@ -907,6 +911,7 @@ impl Host for MainHost {
             flush_tray_update(window);
             flush_menu_requests(window);
             flush_tooltip_update(window);
+            unsafe { sync_shell_state(hwnd, window) };
             return Some(result);
         }
         if crate_handles_main_message(message) {
@@ -919,13 +924,17 @@ impl Host for MainHost {
         } else {
             message
         };
-        let result = unsafe { legacy_window_proc(hwnd, routed, WPARAM(wparam), LPARAM(lparam)) }.0;
+        let result = unsafe {
+            legacy_window_proc(hwnd, routed, WPARAM(wparam), LPARAM(lparam), window)
+        }
+        .0;
         flush_window_requests(window);
         flush_dialog_requests(window);
         flush_hotkey_ops(window);
         flush_tray_update(window);
         flush_menu_requests(window);
         flush_tooltip_update(window);
+        unsafe { sync_shell_state(hwnd, window) };
         Some(result)
     }
 
@@ -949,6 +958,7 @@ impl Host for MainHost {
             }
         }
         unsafe { sync_timer(hwnd) };
+        unsafe { sync_shell_state(hwnd, window) };
     }
 
     fn dpi_changed(&mut self, _dpi: f32, window: &mut WindowHandle<'_>) {
@@ -997,6 +1007,7 @@ impl Host for MainHost {
         sync_lyrics(state, hwnd);
         sync_panel(state, hwnd);
         state.app.invalidate_all(hwnd);
+        unsafe { sync_shell_state(hwnd, window) };
     }
 
     fn started(&mut self, window: &mut WindowHandle<'_>) {
@@ -1013,6 +1024,7 @@ impl Host for MainHost {
                 flush_tray_update(window);
                 flush_menu_requests(window);
                 flush_tooltip_update(window);
+                unsafe { sync_shell_state(hwnd, window) };
             }
             Err(err) => {
                 self.outcome.borrow_mut().error = Some(err.to_string());
@@ -1035,6 +1047,10 @@ impl Host for MainHost {
         let hwnd = HWND(window.hwnd() as *mut _);
         if let Some(state) = unsafe { state_mut(hwnd) } {
             if !active {
+                {
+                    let State { shell, .. } = state;
+                    shell.pointer_leave(window);
+                }
                 state.app.clear_hover(hwnd);
                 clear_row_tooltip(hwnd, state);
             } else {
@@ -1043,6 +1059,7 @@ impl Host for MainHost {
             sync_gamepad(state, hwnd);
         }
         unsafe { sync_timer(hwnd) };
+        unsafe { sync_shell_state(hwnd, window) };
     }
 
     fn close_requested(
@@ -1114,6 +1131,7 @@ impl Host for MainHost {
                 perform_global_shortcut(state, hwnd, index);
             }
         }
+        unsafe { sync_shell_state(hwnd, window) };
     }
 
     fn tray_event(&mut self, event: CrateTrayEvent, window: &mut WindowHandle<'_>) {
@@ -1150,6 +1168,7 @@ impl Host for MainHost {
         if !quit {
             let _ = unsafe { PostMessageW(Some(HWND(hwnd_key as *mut _)), WM_APP_WAKE, WPARAM(0), LPARAM(0)) };
         }
+        unsafe { sync_shell_state(hwnd, window) };
     }
 
     fn dialog_finished(
@@ -1173,6 +1192,137 @@ impl Host for MainHost {
         flush_tray_update(window);
         flush_menu_requests(window);
         flush_tooltip_update(window);
+        unsafe { sync_shell_state(hwnd, window) };
+    }
+
+    fn drag_enter(
+        &mut self,
+        data: &bamboo_native_ui::DragData,
+        pos: UiPoint,
+        window: &mut WindowHandle<'_>,
+    ) -> bamboo_native_ui::DropEffect {
+        let Some(paths) = data.as_files() else {
+            return bamboo_native_ui::DropEffect::None;
+        };
+        if paths.is_empty() {
+            return bamboo_native_ui::DropEffect::None;
+        }
+        let hwnd = HWND(window.hwnd() as *mut _);
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            state.app.external_drag_begin(hwnd, paths.len());
+            state.app.external_drag_move(hwnd, pos.x, pos.y);
+        }
+        unsafe { sync_shell_state(hwnd, window) };
+        bamboo_native_ui::DropEffect::Copy
+    }
+
+    fn drag_over(
+        &mut self,
+        data: &bamboo_native_ui::DragData,
+        pos: UiPoint,
+        window: &mut WindowHandle<'_>,
+    ) -> bamboo_native_ui::DropEffect {
+        let Some(paths) = data.as_files() else {
+            return bamboo_native_ui::DropEffect::None;
+        };
+        if paths.is_empty() {
+            return bamboo_native_ui::DropEffect::None;
+        }
+        let hwnd = HWND(window.hwnd() as *mut _);
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            state.app.external_drag_move(hwnd, pos.x, pos.y);
+        }
+        unsafe { sync_shell_state(hwnd, window) };
+        bamboo_native_ui::DropEffect::Copy
+    }
+
+    fn drag_leave(&mut self, window: &mut WindowHandle<'_>) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            state.app.external_drag_leave(hwnd);
+        }
+        unsafe { sync_shell_state(hwnd, window) };
+    }
+
+    fn drag_drop(
+        &mut self,
+        data: bamboo_native_ui::DragData,
+        _pos: UiPoint,
+        window: &mut WindowHandle<'_>,
+    ) -> bamboo_native_ui::DropEffect {
+        let Some(paths) = data.as_files().map(|paths| paths.to_vec()) else {
+            return bamboo_native_ui::DropEffect::None;
+        };
+        if paths.is_empty() {
+            return bamboo_native_ui::DropEffect::None;
+        }
+        let hwnd = HWND(window.hwnd() as *mut _);
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            let index = state.app.external_drag_take_index(hwnd);
+            match index {
+                Some(index) => state
+                    .app
+                    .core
+                    .handle(crate::core::app::Command::AddPathsAt { paths, index }),
+                None => state
+                    .app
+                    .core
+                    .handle(crate::core::app::Command::AddPaths(paths)),
+            }
+            state.app.refresh_queue_view();
+            state.app.invalidate_all(hwnd);
+            unsafe { sync_timer(hwnd) };
+        }
+        unsafe { sync_shell_state(hwnd, window) };
+        bamboo_native_ui::DropEffect::Copy
+    }
+
+    fn files_dropped(&mut self, paths: Vec<String>, window: &mut WindowHandle<'_>) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        let paths: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
+        if paths.is_empty() {
+            return;
+        }
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            state
+                .app
+                .core
+                .handle(crate::core::app::Command::AddPaths(paths));
+            state.app.refresh_queue_view();
+            state.app.invalidate_all(hwnd);
+            unsafe { sync_timer(hwnd) };
+        }
+        unsafe { sync_shell_state(hwnd, window) };
+    }
+
+    fn a11y_nodes(&mut self) -> Vec<bamboo_native_ui::A11yNode> {
+        let Some(hwnd) = self.hwnd else {
+            return Vec::new();
+        };
+        let Some(state) = (unsafe { state_mut(hwnd) }) else {
+            return Vec::new();
+        };
+        state.shell.sync_view(&state.app);
+        state.shell.refresh_proxy_a11y(&state.app);
+        state.shell.a11y_nodes()
+    }
+
+    fn a11y_action(
+        &mut self,
+        action: bamboo_native_ui::A11yAction,
+        window: &mut WindowHandle<'_>,
+    ) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            let State { app, shell, .. } = state;
+            let (_focus_changed, message) = shell.apply_a11y(&action, window);
+            if let Some(message) = message {
+                apply_shell_message(app, hwnd, message);
+            }
+            shell.sync(app, hwnd, window);
+            let focus = shell.focus_id();
+            window.a11y_focus(focus);
+        }
     }
 
     fn destroying(&mut self, window: &mut WindowHandle<'_>) {
@@ -1202,7 +1352,6 @@ fn start_main(hwnd: HWND, mode: Mode) -> windows::core::Result<()> {
     let hinstance = unsafe { HINSTANCE(GetModuleHandleW(None)?.0) };
     unsafe {
         info!("main window created");
-        DragAcceptFiles(hwnd, true);
 
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
@@ -1582,6 +1731,7 @@ fn start_main(hwnd: HWND, mode: Mode) -> windows::core::Result<()> {
             None
         };
         let palette = model.palette();
+        let shell = crate::shell::ShellUi::new(&model);
         let state = Box::new(State {
             app: model,
             painter: Painter::new()?,
@@ -1619,7 +1769,7 @@ fn start_main(hwnd: HWND, mode: Mode) -> windows::core::Result<()> {
             sort_list,
             tooltip_row: None,
             tooltip_setting: None,
-            drop_target: None,
+            shell,
             edit_font,
             edit_brush,
             list_brush,
@@ -1641,7 +1791,6 @@ fn start_main(hwnd: HWND, mode: Mode) -> windows::core::Result<()> {
         MAIN_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
         MAIN_STATE.store(Box::into_raw(state) as isize, Ordering::Relaxed);
         if let Some(state) = state_mut(hwnd) {
-            state.drop_target = drop_target::install(hwnd);
             sync_tray(state);
             sync_edit_boxes(state, hwnd);
         }
@@ -1803,8 +1952,7 @@ fn run() -> windows::core::Result<u8> {
             .min_size(640.0, 460.0)
             .icon_resource(1)
             .renderer(Renderer::Gdi)
-            .start_visible(false)
-            .system_drop_target(false),
+            .start_visible(false),
     )?;
     let _ = event_loop.run()?;
     unsafe {
@@ -5811,7 +5959,6 @@ fn main_close_allowed(hwnd: HWND, reason: bamboo_native_ui::CloseReason) -> bool
 /// Destroy-time cleanup for the legacy shell (timers, children, brushes and
 /// persisted state). The crate event loop owns the quit signal itself.
 unsafe fn legacy_cleanup(hwnd: HWND) {
-    let _ = unsafe { RevokeDragDrop(hwnd) };
     let _ = unsafe { KillTimer(Some(hwnd), ANIM_TIMER) };
     let _ = unsafe { KillTimer(Some(hwnd), QUIT_TIMER) };
     let _ = unsafe { KillTimer(Some(hwnd), SEARCH_TIMER) };
@@ -5841,12 +5988,254 @@ unsafe fn legacy_cleanup(hwnd: HWND) {
     }
 }
 
-unsafe extern "system" fn legacy_window_proc(
+/// Sync the shell widget model/proxies with the app after a legacy event and
+/// announce the focused widget to UIA.
+unsafe fn sync_shell_state(hwnd: HWND, window: &mut WindowHandle<'_>) {
+    if let Some(state) = unsafe { state_mut(hwnd) } {
+        let State { app, shell, .. } = state;
+        shell.sync(app, hwnd, window);
+        let focus = shell.focus_id();
+        window.a11y_focus(focus);
+    }
+}
+
+fn shell_close_panel(app: &mut App, hwnd: HWND) {
+    if app.player_panel_open {
+        app.set_player_panel(hwnd, false);
+    }
+}
+
+/// Apply one message emitted by a shell widget or page-focus proxy.
+fn apply_shell_message(app: &mut App, hwnd: HWND, msg: ShellMsg) {
+    match msg {
+        ShellMsg::Navigate(index) => {
+            let Some(page) = Page::ALL.get(index).copied() else {
+                return;
+            };
+            if page != app.page {
+                app.set_page(page);
+                app.invalidate_all(hwnd);
+                if page == Page::Queue {
+                    // The filter frame sits between the header and the list;
+                    // a stale exposed-rect cache can skip this thin strip.
+                    app.invalidate_force(hwnd, app.layout.queue_filter.inflate(6.0, 6.0));
+                }
+            }
+        }
+        ShellMsg::NowPlayingInfo => {
+            if app.page != Page::NowPlaying {
+                app.set_page(Page::NowPlaying);
+                app.invalidate_all(hwnd);
+            }
+        }
+        ShellMsg::Shuffle => {
+            shell_close_panel(app, hwnd);
+            app.core.handle(crate::core::app::Command::ToggleShuffle);
+            app.refresh_queue_view();
+            if app.page == Page::Queue {
+                app.scroll = app.scroll.clamp(0.0, app.max_scroll());
+                app.invalidate(hwnd, app.layout.header);
+                app.invalidate(hwnd, app.layout.list);
+                app.invalidate(hwnd, app.scrollbar_rect());
+            }
+            app.core.flush_settings();
+        }
+        ShellMsg::Repeat => {
+            shell_close_panel(app, hwnd);
+            app.core.handle(crate::core::app::Command::CycleRepeat);
+            app.core.flush_settings();
+        }
+        ShellMsg::Play => {
+            shell_close_panel(app, hwnd);
+            app.toggle_play(hwnd);
+        }
+        ShellMsg::Prev => {
+            shell_close_panel(app, hwnd);
+            app.prev(hwnd);
+        }
+        ShellMsg::Next => {
+            shell_close_panel(app, hwnd);
+            app.next(hwnd);
+        }
+        ShellMsg::Mute => {
+            shell_close_panel(app, hwnd);
+            app.core.handle(crate::core::app::Command::ToggleMute);
+            app.core.flush_settings();
+        }
+        ShellMsg::PlaySettings => {
+            let open = !app.player_panel_open;
+            app.set_player_panel(hwnd, open);
+        }
+        ShellMsg::Playlist => {
+            shell_close_panel(app, hwnd);
+            if app.page != Page::Queue {
+                app.set_page(Page::Queue);
+                app.invalidate_all(hwnd);
+            }
+        }
+        ShellMsg::MiniPlayer => {
+            shell_close_panel(app, hwnd);
+            app.core.handle(crate::core::app::Command::ToggleMiniPlayer);
+            app.core.flush_settings();
+        }
+        ShellMsg::DesktopLyrics => {
+            shell_close_panel(app, hwnd);
+            app.core.handle(crate::core::app::Command::ToggleDesktopLyrics);
+            app.core.flush_settings();
+        }
+        ShellMsg::Volume(volume) => {
+            shell_close_panel(app, hwnd);
+            app.set_volume(volume.clamp(0.0, 1.0));
+        }
+        ShellMsg::ProgressPreview(seconds) => {
+            app.preview_progress(seconds);
+        }
+        ShellMsg::ProgressCommit(seconds) => {
+            shell_close_panel(app, hwnd);
+            app.commit_progress(hwnd, seconds);
+        }
+        ShellMsg::SidebarScroll(y) => {
+            app.sidebar_scroll_to_y(hwnd, y);
+        }
+        ShellMsg::LegacyActivate(target) => {
+            app.activate_target(hwnd, target);
+        }
+    }
+}
+
+/// Drain shell widget messages after a Ui interaction and sync the widgets.
+unsafe fn drive_shell(state: &mut State, hwnd: HWND, window: &mut WindowHandle<'_>) -> bool {
+    let State { app, shell, .. } = state;
+    let messages = shell.drain_messages();
+    if messages.is_empty() {
+        return false;
+    }
+    for msg in messages {
+        apply_shell_message(app, hwnd, msg);
+    }
+    shell.sync(app, hwnd, window);
+    let focus = shell.focus_id();
+    window.a11y_focus(focus);
+    true
+}
+
+fn key_event(
+    vk: u16,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    repeat: bool,
+) -> bamboo_native_ui::KeyEvent {
+    bamboo_native_ui::KeyEvent {
+        code: bamboo_native_ui::KeyCode::from_vk(vk),
+        vk,
+        ctrl,
+        shift,
+        alt,
+        repeat,
+    }
+}
+
+/// Route one in-window key through the unified focus model: page-special
+/// targets keep their legacy handler, everything else walks the crate `Ui`
+/// (shell widgets + page proxies), with legacy shortcuts as the fallback.
+unsafe fn handle_focus_key(
+    state: &mut State,
+    hwnd: HWND,
+    vk: u16,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    repeat: bool,
+    window: &mut WindowHandle<'_>,
+) {
+    // Progress slider in adjust mode: preserve the legacy Home/End shortcuts
+    // and the "vertical arrows do nothing while seeking" rule.
+    if state.shell.is_adjusting_progress() {
+        match vk {
+            0x24 => {
+                state.app.seek_to_secs(hwnd, 0.0);
+                unsafe { sync_shell_state(hwnd, window) };
+                return;
+            }
+            0x23 => {
+                let duration = state.app.duration() as f64;
+                state.app.seek_to_secs(hwnd, duration);
+                unsafe { sync_shell_state(hwnd, window) };
+                return;
+            }
+            0x26 | 0x28 => return,
+            _ => {}
+        }
+    }
+    if state.shell.is_adjusting_volume() && matches!(vk, 0x24 | 0x23) {
+        state.app.set_volume(if vk == 0x24 { 0.0 } else { 1.0 });
+        unsafe { sync_shell_state(hwnd, window) };
+        return;
+    }
+    // Page-special focus targets keep their directional/activation semantics.
+    let mut legacy_page_key = false;
+    if let Some(focus) = state.app.keyboard_focus() {
+        use crate::ui::Target;
+        legacy_page_key = match focus {
+            Target::Row(_) => matches!(vk, 0x25 | 0x26 | 0x27 | 0x28 | 0x24 | 0x23 | 0x0D | 0x20),
+            Target::StatsRecent(_) => matches!(vk, 0x26 | 0x28 | 0x24 | 0x23 | 0x0D | 0x20),
+            Target::SettingsRow(index) => match vk {
+                0x26 | 0x28 => {
+                    let count = state.app.settings_tab.fields().len() as i32;
+                    let next = index as i32 + if vk == 0x26 { -1 } else { 1 };
+                    // At the row-list edge the crate Ui continues to the next
+                    // focus target instead of trapping focus on the page.
+                    (0..count).contains(&next)
+                }
+                0x25 | 0x27 | 0x24 | 0x23 | 0x0D | 0x20 => true,
+                _ => false,
+            },
+            Target::Input(_) => matches!(vk, 0x0D | 0x20),
+            _ => false,
+        };
+    }
+    if legacy_page_key {
+        state.app.on_key(hwnd, vk, ctrl, shift);
+        let _ = unsafe { drive_shell(state, hwnd, window) };
+        unsafe { sync_shell_state(hwnd, window) };
+        return;
+    }
+    // Folders Backspace is a page shortcut unless a slider is being adjusted.
+    if vk == 0x08 && !state.shell.ui.adjusting() && state.app.page == Page::Folders {
+        state.app.on_key(hwnd, vk, ctrl, shift);
+        unsafe { sync_shell_state(hwnd, window) };
+        return;
+    }
+    // Ctrl chords are application shortcuts, not focus navigation.
+    if ctrl && !state.shell.ui.adjusting() {
+        state.app.on_key(hwnd, vk, ctrl, shift);
+        let _ = unsafe { drive_shell(state, hwnd, window) };
+        unsafe { sync_shell_state(hwnd, window) };
+        return;
+    }
+    let focus_id = state.shell.focus_id();
+    if focus_id.is_some() || vk == 0x09 {
+        let key = key_event(vk, ctrl, shift, alt, repeat);
+        if state.shell.key(key, window) {
+            let _ = unsafe { drive_shell(state, hwnd, window) };
+            unsafe { sync_shell_state(hwnd, window) };
+            return;
+        }
+    }
+    state.app.on_key(hwnd, vk, ctrl, shift);
+    let _ = unsafe { drive_shell(state, hwnd, window) };
+    unsafe { sync_shell_state(hwnd, window) };
+}
+
+unsafe fn legacy_window_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
+    window: &mut WindowHandle<'_>,
 ) -> LRESULT {
+
     match message {
         WM_DEVICECHANGE => {
             // Only used to notice a controller being plugged in/out; there is
@@ -5856,12 +6245,6 @@ unsafe extern "system" fn legacy_window_proc(
                 sync_gamepad(state, hwnd);
             }
             LRESULT(0)
-        }
-        WM_GETOBJECT => {
-            if lparam.0 as i32 == crate::accessibility::root_object_id() {
-                return crate::accessibility::return_root(hwnd, wparam, lparam);
-            }
-            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
         WM_TIMER => {
             match wparam.0 {
@@ -5954,7 +6337,6 @@ unsafe extern "system" fn legacy_window_proc(
                 GAMEPAD_TIMER => {
                     let mut changed = false;
                     let mut connected = true;
-                    let mut focus_changed = false;
                     let mut capture_finished = false;
                     let mut leave_input = false;
                     if let Some(state) = unsafe { state_mut(hwnd) } {
@@ -6090,26 +6472,23 @@ unsafe extern "system" fn legacy_window_proc(
                                             // The first press reveals the ring;
                                             // the next one activates the control
                                             // (or enters slider edit mode).
-                                            let before = state.app.keyboard_focus();
-                                            let adjusting_before =
-                                                state.app.adjusting_active();
-                                            match before {
-                                                None => state.app.reveal_gamepad_focus(hwnd),
-                                                Some(target) => {
-                                                    if state
-                                                        .app
-                                                        .target_opens_text_input(target)
-                                                    {
-                                                        GAMEPAD_KEYBOARD_PENDING
-                                                            .store(true, Ordering::Relaxed);
-                                                    }
-                                                    state.app.on_key(hwnd, 0x0D, false, false);
+                                            if state.shell.focus_id().is_none() {
+                                                let State { app, shell, .. } = state;
+                                                shell.reveal_gamepad_focus(app, window);
+                                            } else {
+                                                if let Some(target) = state.app.keyboard_focus()
+                                                    && state.app.target_opens_text_input(target)
+                                                {
+                                                    GAMEPAD_KEYBOARD_PENDING
+                                                        .store(true, Ordering::Relaxed);
+                                                }
+                                                unsafe {
+                                                    handle_focus_key(
+                                                        state, hwnd, 0x0D, false, false, false,
+                                                        false, window,
+                                                    );
                                                 }
                                             }
-                                            focus_changed |= state.app.keyboard_focus()
-                                                != before
-                                                || state.app.adjusting_active()
-                                                    != adjusting_before;
                                             changed = true;
                                         }
                                         if tick.pressed & crate::gamepad::B != 0 {
@@ -6119,25 +6498,31 @@ unsafe extern "system" fn legacy_window_proc(
                                                 state.app.set_sort_menu_open(hwnd, false);
                                                 sync_edit_boxes(state, hwnd);
                                             } else {
-                                                let before = state.app.keyboard_focus();
-                                                state.app.on_key(hwnd, 0x1B, false, false);
-                                                focus_changed |=
-                                                    state.app.keyboard_focus() != before;
+                                                unsafe {
+                                                    handle_focus_key(
+                                                        state, hwnd, 0x1B, false, false, false,
+                                                        false, window,
+                                                    );
+                                                }
                                             }
                                             changed = true;
                                         }
                                         if tick.pressed & crate::gamepad::LB != 0 {
-                                            let before = state.app.keyboard_focus();
-                                            state.app.on_key(hwnd, 0x09, false, true);
-                                            focus_changed |=
-                                                state.app.keyboard_focus() != before;
+                                            unsafe {
+                                                handle_focus_key(
+                                                    state, hwnd, 0x09, false, true, false, false,
+                                                    window,
+                                                );
+                                            }
                                             changed = true;
                                         }
                                         if tick.pressed & crate::gamepad::RB != 0 {
-                                            let before = state.app.keyboard_focus();
-                                            state.app.on_key(hwnd, 0x09, false, false);
-                                            focus_changed |=
-                                                state.app.keyboard_focus() != before;
+                                            unsafe {
+                                                handle_focus_key(
+                                                    state, hwnd, 0x09, false, false, false, false,
+                                                    window,
+                                                );
+                                            }
                                             changed = true;
                                         }
                                         if tick.pressed & crate::gamepad::START != 0 {
@@ -6148,16 +6533,17 @@ unsafe extern "system" fn legacy_window_proc(
                                             // No ring yet: show where navigation
                                             // starts. With a ring, the keys walk
                                             // the accessibility targets.
-                                            let before = state.app.keyboard_focus();
-                                            if before.is_none() {
-                                                state.app.reveal_gamepad_focus(hwnd);
+                                            if state.shell.focus_id().is_none() {
+                                                let State { app, shell, .. } = state;
+                                                shell.reveal_gamepad_focus(app, window);
                                             } else {
-                                                state
-                                                    .app
-                                                    .on_key(hwnd, direction.key(), false, false);
+                                                unsafe {
+                                                    handle_focus_key(
+                                                        state, hwnd, direction.key(), false, false,
+                                                        false, false, window,
+                                                    );
+                                                }
                                             }
-                                            focus_changed |=
-                                                state.app.keyboard_focus() != before;
                                             changed = true;
                                         }
                                     }
@@ -6193,16 +6579,6 @@ unsafe extern "system" fn legacy_window_proc(
                             sync_gamepad(state, hwnd);
                         }
                     }
-                    if focus_changed {
-                        // Announce the ring move for screen readers; the UIA
-                        // tree borrows the window state, so do it after the
-                        // `State` borrow above ended.
-                        let target = unsafe { state_mut(hwnd) }
-                            .and_then(|state| state.app.keyboard_focus());
-                        if let Some(target) = target {
-                            crate::accessibility::notify_focus(hwnd, target);
-                        }
-                    }
                     if changed {
                         if let Some(state) = unsafe { state_mut(hwnd) } {
                             sync_panel(state, hwnd);
@@ -6217,11 +6593,34 @@ unsafe extern "system" fn legacy_window_proc(
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
-            if let Some(state) = unsafe { state_mut(hwnd) } {
+            let shell_handled = if let Some(state) = unsafe { state_mut(hwnd) } {
                 state.last_input = Instant::now();
                 // A click on the parent means the search box is not the target.
                 let _ = unsafe { SetFocus(Some(hwnd)) };
                 hide_row_tooltip(hwnd, state);
+                let (x, y) = message_point(lparam, state.app.dpi);
+                let handled = {
+                    let State { shell, .. } = state;
+                    shell.pointer_down(bamboo_native_ui::Point::new(x, y), window)
+                };
+                if handled {
+                    let _ = unsafe { drive_shell(state, hwnd, window) };
+                }
+                handled
+            } else {
+                false
+            };
+            if shell_handled {
+                if let Some(state) = unsafe { state_mut(hwnd) } {
+                    sync_lyrics(state, hwnd);
+                    sync_panel(state, hwnd);
+                    sync_overlays(state, hwnd);
+                    sync_system(state, hwnd);
+                }
+                unsafe { sync_timer(hwnd) };
+                return LRESULT(0);
+            }
+            if let Some(state) = unsafe { state_mut(hwnd) } {
                 let (x, y) = message_point(lparam, state.app.dpi);
                 let over_sort = state.app.page == crate::app::Page::Library
                     && state.app.layout.sort.inflate(2.0, 2.0).contains(x, y);
@@ -6465,6 +6864,36 @@ unsafe extern "system" fn legacy_window_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            let shell_handled = if let Some(state) = unsafe { state_mut(hwnd) } {
+                if !state.shell.is_pointer_active() {
+                    false
+                } else {
+                    let (x, y) = message_point(lparam, state.app.dpi);
+                    let handled = {
+                        let State { shell, .. } = state;
+                        shell.pointer_up(bamboo_native_ui::Point::new(x, y), window)
+                    };
+                    if handled {
+                        let _ = unsafe { drive_shell(state, hwnd, window) };
+                    }
+                    handled
+                }
+            } else {
+                false
+            };
+            if shell_handled {
+                if let Some(state) = unsafe { state_mut(hwnd) } {
+                    sync_native_brushes(state);
+                    sync_lyrics(state, hwnd);
+                    sync_panel(state, hwnd);
+                    sync_overlays(state, hwnd);
+                    sync_shortcuts(state, hwnd);
+                    sync_gamepad(state, hwnd);
+                    sync_tray(state);
+                }
+                unsafe { sync_timer(hwnd) };
+                return LRESULT(0);
+            }
             let (color_request, bg_pick, font_pick, lyrics_font_pick, large_font_pick, theme_font_pick) =
                 if let Some(state) = unsafe { state_mut(hwnd) } {
                     state.app.on_release(hwnd);
@@ -6708,20 +7137,29 @@ unsafe extern "system" fn legacy_window_proc(
                 if !state.app.window_visible {
                     state.app.restore_visibility(hwnd);
                 }
-                state.app.on_move(hwnd, x, y);
-                if state.app.dragging_settings_scroll() {
-                    sync_inline_edits(state, hwnd);
+                let active = state.shell.is_pointer_active();
+                {
+                    let State { shell, .. } = state;
+                    shell.pointer_move(bamboo_native_ui::Point::new(x, y), window);
                 }
-                update_tooltip_hover(hwnd, state);
-                if state.app.dragging_progress {
-                    sync_lyrics(state, hwnd);
-                    sync_panel(state, hwnd);
+                if active {
+                    let _ = unsafe { drive_shell(state, hwnd, window) };
+                } else {
+                    state.app.on_move(hwnd, x, y);
+                    if state.app.dragging_settings_scroll() {
+                        sync_inline_edits(state, hwnd);
+                    }
+                    update_tooltip_hover(hwnd, state);
                 }
             }
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
             if let Some(state) = unsafe { state_mut(hwnd) } {
+                {
+                    let State { shell, .. } = state;
+                    shell.pointer_leave(window);
+                }
                 state.app.clear_hover(hwnd);
                 clear_row_tooltip(hwnd, state);
             }
@@ -6734,6 +7172,10 @@ unsafe extern "system" fn legacy_window_proc(
                     if state.app.layout.sidebar.contains(x, y)
                         && state.app.sidebar_wheel(hwnd, delta)
                     {
+                        {
+                            let State { shell, .. } = state;
+                            shell.pointer_move(bamboo_native_ui::Point::new(x, y), window);
+                        }
                         return LRESULT(0);
                     }
                     let over_list = if state.app.page == crate::app::Page::Settings {
@@ -6767,8 +7209,6 @@ unsafe extern "system" fn legacy_window_proc(
             }
             let mut open_files = false;
             let mut open_editor = false;
-            let mut focus_changed = false;
-            let mut focus_after = None;
             if let Some(state) = unsafe { state_mut(hwnd) } {
                 state.last_input = Instant::now();
                 let key = wparam.0 as u16;
@@ -6801,32 +7241,26 @@ unsafe extern "system" fn legacy_window_proc(
                     // In-window shortcuts are accessibility shortcuts: they
                     // only run while this player owns the foreground and never
                     // while a native text editor is typing.
-                    let focus_before = state.app.keyboard_focus();
-                    let adjusting_before = state.app.adjusting_active();
                     let ctrl = unsafe { GetKeyState(0x11) } < 0; // VK_CONTROL
                     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                    let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
+                    let repeat = (lparam.0 & (1 << 30)) != 0;
                     if key == 0x1B && state.app.sort_menu_open {
                         // ESC closes the native sort LISTBOX before anything else.
                         state.app.set_sort_menu_open(hwnd, false);
                         sync_edit_boxes(state, hwnd);
                     } else {
-                        state.app.on_key(hwnd, key, ctrl, shift);
+                        unsafe {
+                            handle_focus_key(
+                                state, hwnd, key, ctrl, shift, alt, repeat, window,
+                            );
+                        }
                     }
                     open_files = state.app.take_pick_files();
                     open_editor = state.app.take_lyrics_editor();
-                    focus_changed = state.app.keyboard_focus() != focus_before
-                        || state.app.adjusting_active() != adjusting_before;
-                    focus_after = state.app.keyboard_focus();
                     sync_lyrics(state, hwnd);
                     sync_panel(state, hwnd);
                 }
-            }
-            // Announce a Tab/arrow focus change after the `State` borrow ends;
-            // the UIA tree builder also borrows the window state.
-            if focus_changed
-                && let Some(target) = focus_after
-            {
-                crate::accessibility::notify_focus(hwnd, target);
             }
             // The picker is modal and pumps messages; run it only after the
             // `State` borrow above has ended (Ctrl+O).
@@ -6960,47 +7394,6 @@ unsafe extern "system" fn legacy_window_proc(
                 let _ = unsafe { SetFocus(Some(hwnd)) };
                 sync_edit_boxes(state, hwnd);
             }
-            LRESULT(0)
-        }
-        crate::accessibility::WM_APP_UIA_ACTIVATE => {
-            // `wparam` carries the control-center client coordinates; run the
-            // normal mouse path so dialogs and editors are serviced.
-            let packed = wparam.0 as isize;
-            unsafe {
-                let _ = PostMessageW(Some(hwnd), WM_LBUTTONDOWN, WPARAM(1), LPARAM(packed));
-                let _ = PostMessageW(Some(hwnd), WM_LBUTTONUP, WPARAM(0), LPARAM(packed));
-            }
-            LRESULT(0)
-        }
-        crate::accessibility::WM_APP_UIA_FOCUS => {
-            let mut focused = None;
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                let index = wparam.0;
-                if let Some(target) = state.app.focus_targets().get(index).copied() {
-                    state.app.focus_target(hwnd, target);
-                    focused = Some(target);
-                }
-            }
-            if let Some(target) = focused {
-                crate::accessibility::notify_focus(hwnd, target);
-            }
-            LRESULT(0)
-        }
-        crate::accessibility::WM_APP_UIA_RANGE => {
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                let value = f64::from_bits(lparam.0 as u64);
-                match wparam.0 {
-                    1 => {
-                        state.app.set_volume(value.clamp(0.0, 1.0) as f32);
-                        state.app.invalidate(hwnd, state.app.layout.volume_hit);
-                    }
-                    2 => state.app.seek_to_secs(hwnd, value.max(0.0)),
-                    _ => {}
-                }
-                sync_panel(state, hwnd);
-                sync_lyrics(state, hwnd);
-            }
-            unsafe { sync_timer(hwnd) };
             LRESULT(0)
         }
         WM_APP_WAKE => {
@@ -7492,35 +7885,6 @@ unsafe extern "system" fn legacy_window_proc(
                 return LRESULT(state.edit_brush.0 as isize);
             }
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
-        }
-        WM_DROPFILES => {
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                let drop = HDROP(wparam.0 as *mut _);
-                let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
-                let mut paths = Vec::with_capacity(count as usize);
-                for index in 0..count {
-                    let length = unsafe { DragQueryFileW(drop, index, None) } as usize;
-                    let mut buffer = vec![0u16; length + 1];
-                    let written = unsafe {
-                        DragQueryFileW(drop, index, Some(buffer.as_mut_slice()))
-                    } as usize;
-                    paths.push(std::path::PathBuf::from(String::from_utf16_lossy(
-                        &buffer[..written.min(length)],
-                    )));
-                }
-                unsafe { DragFinish(drop) };
-                if !paths.is_empty() {
-                    state
-                        .app
-                        .core
-                        .handle(crate::core::app::Command::AddPaths(paths));
-                    state.app.invalidate_all(hwnd);
-                    sync_lyrics(state, hwnd);
-                    sync_panel(state, hwnd);
-                }
-            }
-            unsafe { sync_timer(hwnd) };
-            LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }

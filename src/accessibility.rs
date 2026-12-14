@@ -10,8 +10,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use windows::Win32::Foundation::{E_NOTIMPL, HWND, LPARAM, POINT, RECT, VARIANT_BOOL, WPARAM};
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Foundation::{E_NOTIMPL, HWND, LPARAM, RECT, VARIANT_BOOL, WPARAM};
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_I4};
 use windows::Win32::UI::Accessibility::{
     IInvokeProvider, IInvokeProvider_Impl, IRangeValueProvider, IRangeValueProvider_Impl,
@@ -20,17 +19,19 @@ use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple_Impl, NavigateDirection, NavigateDirection_FirstChild,
     NavigateDirection_LastChild, NavigateDirection_NextSibling, NavigateDirection_Parent,
     NavigateDirection_PreviousSibling, ProviderOptions, ProviderOptions_ServerSideProvider,
-    UIA_AutomationFocusChangedEventId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
+    UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
     UIA_EditControlTypeId,
     UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId,
     UIA_IsOffscreenPropertyId, UIA_NamePropertyId, UIA_RangeValuePatternId,
     UIA_SliderControlTypeId, UIA_TextControlTypeId, UIA_ValueValuePropertyId,
     UIA_WindowControlTypeId,
-    UiaHostProviderFromHwnd, UiaRaiseAutomationEvent, UiaRect, UiaReturnRawElementProvider,
+    UiaHostProviderFromHwnd, UiaRect, UiaReturnRawElementProvider,
     UiaRootObjectId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PostMessageW, WM_APP};
 use windows::core::{BOOL, BSTR, Error, IUnknown, Interface, Result};
+
+use bamboo_native_ui::{A11yInfo, A11yRole};
 
 use crate::app::Page;
 use crate::ui::Target;
@@ -48,6 +49,7 @@ const CONTROL_TYPE_BUTTON: i32 = 50000;
 const CONTROL_TYPE_SLIDER: i32 = 50015;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 enum Slider {
     Volume,
     Progress,
@@ -55,6 +57,7 @@ enum Slider {
 
 /// What kind of UIA node a generic overlay element is.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum UiType {
     Button,
     Slider,
@@ -147,7 +150,6 @@ pub fn publish(hwnd: HWND, elements: Vec<UiElement>) -> IRawElementProviderSimpl
     let controls = elements
         .into_iter()
         .map(|element| Control {
-            target: None,
             name: element.name,
             slider: (element.kind == UiType::Slider).then_some(Slider::Progress),
             kind: element.kind,
@@ -185,7 +187,6 @@ pub fn return_published(
 
 #[derive(Clone)]
 struct Control {
-    target: Option<Target>,
     name: String,
     slider: Option<Slider>,
     kind: UiType,
@@ -208,154 +209,16 @@ struct Tree {
     focused: Option<usize>,
 }
 
-/// Build the tree from the current player state. Called on the UI thread when
-/// Windows asks for the root object.
-pub fn root(hwnd: HWND) -> IRawElementProviderSimple {
-    RootProvider {
-        hwnd: hwnd.0 as isize,
-        tree: build_tree(hwnd),
-    }
-    .into()
-}
-
-fn build_tree(hwnd: HWND) -> Arc<Tree> {
-    let mut controls = Vec::new();
-    let mut focused = None;
-    let Some(state) = (unsafe { crate::state_mut(hwnd) }) else {
-        return Arc::new(Tree {
-            root_name: "Bamboo Music Player".to_string(),
-            controls,
-            focused,
-        });
-    };
-    let scale = state.app.dpi / 96.0;
-    let mut origin = POINT::default();
-    let _ = unsafe { ClientToScreen(hwnd, &mut origin) };
-    let snapshot = state.app.core.snapshot();
-    for target in state.app.focus_targets() {
-        let client = state.app.target_rect(target);
-        if client.width() <= 0.0 || client.height() <= 0.0 {
-            continue;
-        }
-        let slider = match target {
-            Target::Volume => Some(Slider::Volume),
-            Target::Progress => Some(Slider::Progress),
-            _ => None,
-        };
-        let (value, minimum, maximum, step, page, read_only, value_text) = match slider {
-            Some(Slider::Volume) => (
-                snapshot.volume as f64,
-                0.0,
-                1.0,
-                0.05,
-                0.1,
-                false,
-                format!("{:.0}%", snapshot.volume * 100.0),
-            ),
-            Some(Slider::Progress) => {
-                let duration = snapshot.duration_secs;
-                let seek = state.app.core.settings.playback.seek_step_secs;
-                (
-                    snapshot.position_secs.min(duration.max(0.0)),
-                    0.0,
-                    duration.max(0.0),
-                    seek,
-                    10.0,
-                    duration <= 0.5,
-                    format!(
-                        "{} / {}",
-                        format_time(snapshot.position_secs),
-                        format_time(duration)
-                    ),
-                )
-            }
-            None => (0.0, 0.0, 0.0, 0.0, 0.0, false, String::new()),
-        };
-        let rect = UiaRect {
-            left: origin.x as f64 + client.left as f64 * scale as f64,
-            top: origin.y as f64 + client.top as f64 * scale as f64,
-            width: (client.right - client.left) as f64 * scale as f64,
-            height: (client.bottom - client.top) as f64 * scale as f64,
-        };
-        let cx = ((client.left + client.right) * 0.5 * scale).round() as i32;
-        let cy = ((client.top + client.bottom) * 0.5 * scale).round() as i32;
-        let click = (((cy as u16 as u32) << 16) | (cx as u16 as u32)) as isize;
-        controls.push(Control {
-            target: Some(target),
-            name: control_name(&state.app, target),
-            slider,
-            kind: if slider.is_some() {
-                UiType::Slider
-            } else if matches!(target, Target::Input(_)) {
-                // Announced as an edit field rather than a button.
-                UiType::Edit
-            } else {
-                UiType::Button
-            },
-            rect,
-            click,
-            value,
-            minimum,
-            maximum,
-            step,
-            page,
-            read_only,
-            value_text,
-        });
-    }
-    if let Some(focus) = state.app.keyboard_focus() {
-        focused = controls
-            .iter()
-            .position(|control| control.target == Some(focus));
-    }
-    Arc::new(Tree {
-        root_name: "Bamboo Music Player".to_string(),
-        controls,
-        focused,
-    })
+/// Accessibility description for a legacy page focus target mirrored into
+/// the crate `Ui` as a proxy widget.
+pub(crate) fn target_a11y_info(app: &crate::app::App, target: Target) -> A11yInfo {
+    let name = control_name(app, target);
+    A11yInfo::new(A11yRole::Button, name)
 }
 
 fn control_name(app: &crate::app::App, target: Target) -> String {
     let snapshot = app.core.snapshot();
-    let page = |index: usize| Page::ALL.get(index).map(|page| page.label()).unwrap_or("");
     let name = match target {
-        Target::Nav(index) => crate::i18n::format_template("页面：{}", &[&page(index)]),
-        Target::Shuffle => crate::i18n::format_template(
-            "随机播放：{}",
-            &[&crate::i18n::tr(if snapshot.shuffle { "开" } else { "关" })],
-        ),
-        Target::Repeat => crate::i18n::format_template(
-            "循环模式：{}",
-            &[&crate::i18n::tr(match snapshot.repeat {
-                crate::core::model::RepeatMode::Off => "关闭",
-                crate::core::model::RepeatMode::All => "列表循环",
-                crate::core::model::RepeatMode::One => "单曲循环",
-            })],
-        ),
-        Target::Prev => crate::i18n::tr("上一首").to_string(),
-        Target::Play => crate::i18n::tr(if app.is_playing() { "暂停" } else { "播放" }).to_string(),
-        Target::Next => crate::i18n::tr("下一首").to_string(),
-        Target::Volume => crate::i18n::format_template(
-            "音量 {:.0}%",
-            &[&(snapshot.volume * 100.0).round()],
-        ),
-        Target::Mute => crate::i18n::tr(if snapshot.muted {
-            "取消静音"
-        } else {
-            "静音"
-        })
-        .to_string(),
-        Target::PlaySettings => crate::i18n::tr("播放设置").to_string(),
-        Target::Playlist => crate::i18n::tr("播放列表").to_string(),
-        Target::MiniPlayer => crate::i18n::tr("迷你播放器").to_string(),
-        Target::DesktopLyrics => crate::i18n::tr("桌面歌词").to_string(),
-        Target::Progress => crate::i18n::format_template(
-            "播放进度 {} / {}",
-            &[
-                &format_time(snapshot.position_secs),
-                &format_time(snapshot.duration_secs),
-            ],
-        ),
         Target::QueueImport => crate::i18n::tr("导入歌单").to_string(),
         Target::QueueExport => crate::i18n::tr("导出歌单").to_string(),
         Target::QueueClear => crate::i18n::tr("清空队列").to_string(),
@@ -476,11 +339,7 @@ fn control_name(app: &crate::app::App, target: Target) -> String {
             .unwrap_or_default(),
         _ => format!("{target:?}"),
     };
-    if app.adjusting_active() && matches!(target, Target::Volume | Target::Progress) {
-        crate::i18n::format_template("{}（编辑中）", &[&name])
-    } else {
-        name
-    }
+    name
 }
 
 fn window_title(hwnd: HWND) -> String {
@@ -494,6 +353,7 @@ fn window_title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buffer[..copied as usize])
 }
 
+#[cfg(test)]
 fn format_time(seconds: f64) -> String {
     let seconds = seconds.max(0.0) as u64;
     format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -915,37 +775,9 @@ impl IRangeValueProvider_Impl for RangePattern_Impl {
     }
 }
 
-/// Announce a keyboard focus change to UIA clients.
-pub fn notify_focus(hwnd: HWND, target: Target) {
-    let tree = build_tree(hwnd);
-    let Some(index) = tree
-        .controls
-        .iter()
-        .position(|control| control.target == Some(target))
-    else {
-        return;
-    };
-    let provider: IRawElementProviderSimple = ControlProvider {
-        hwnd: hwnd.0 as isize,
-        tree,
-        index,
-    }
-    .into();
-    let _ = unsafe { UiaRaiseAutomationEvent(&provider, UIA_AutomationFocusChangedEventId) };
-}
-
 /// `WM_GETOBJECT` payload for the window's root object id.
 pub fn root_object_id() -> i32 {
     UiaRootObjectId
-}
-
-pub fn return_root(
-    hwnd: HWND,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> windows::Win32::Foundation::LRESULT {
-    let provider = root(hwnd);
-    unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, &provider) }
 }
 
 #[cfg(test)]

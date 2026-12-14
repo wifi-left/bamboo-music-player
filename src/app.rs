@@ -36,11 +36,6 @@ struct TickState {
     index: Option<usize>,
     playing: bool,
     state: crate::core::audio::PlaybackState,
-    duration: f32,
-    volume: f32,
-    muted: bool,
-    shuffle: bool,
-    repeat: crate::core::model::RepeatMode,
     lyrics_rev: u64,
     lyrics_background_rev: u64,
     background_image_rev: u64,
@@ -955,14 +950,12 @@ pub struct App {    pub dpi: f32,
     pub page: Page,
     pub scroll: f32,
     pub dirty: Vec<Rect>,
-    pub dragging_progress: bool,
     /// Position preview while dragging the progress bar; the engine is only
     /// seeked once on release, so a drag cannot flood the audio thread.
     drag_preview: Option<f32>,
     dragging_scrollbar: bool,
     /// Dragging the settings-page scrollbar (generic rows).
     dragging_settings_scrollbar: bool,
-    dragging_volume: bool,
     /// Paint statistics for `--bench`; not used by the UI itself.
     pub window_visible: bool,
     /// Visible parts of the client area in DIPs. Occluders are subtracted so
@@ -994,15 +987,10 @@ pub struct App {    pub dpi: f32,
     pub gamepad_capture: Option<GamepadSlot>,
     /// Buttons held so far during gamepad capture, shown as a live preview.
     gamepad_capture_mask: u32,
-    /// Keyboard focus ring target (`Tab` navigation).
+    /// Keyboard focus ring target (`Tab` navigation) for legacy page controls.
     keyboard_focus: Option<Target>,
-    /// Player-bar slider that was entered with Enter/A. Arrows adjust it;
-    /// B/Esc/Backspace leaves. Without this the status bar captured direction
-    /// keys and the focus ring could not move past it.
-    adjusting: Option<Target>,
     /// Scroll offset of the sidebar navigation when the window is short.
     sidebar_scroll: f32,
-    dragging_sidebar_scrollbar: bool,
     /// Album/artist detail uses a cover grid instead of list rows.
     online_wall: bool,
     /// Queue filter text and the display-row -> queue-index mapping it produces.
@@ -1161,11 +1149,9 @@ impl App {
             page,
             scroll: 0.0,
             dirty: Vec::new(),
-            dragging_progress: false,
             drag_preview: None,
             dragging_scrollbar: false,
             dragging_settings_scrollbar: false,
-            dragging_volume: false,
             window_visible: true,
             visible: Vec::new(),
             visibility_changed: false,
@@ -1183,9 +1169,7 @@ impl App {
             gamepad_capture: None,
             gamepad_capture_mask: 0,
             keyboard_focus: None,
-            adjusting: None,
             sidebar_scroll: 0.0,
-            dragging_sidebar_scrollbar: false,
             online_wall: false,
             queue_filter: String::new(),
             queue_view: Vec::new(),
@@ -2141,7 +2125,6 @@ impl App {
         self.settings_scroll = 0.0;
         // Row/input targets belong to the previous tab.
         self.keyboard_focus = None;
-        self.adjusting = None;
         // The row that owned a capture is gone; drop the pending binding
         // instead of leaving the keyboard/gamepad in capture mode.
         self.shortcut_capture = None;
@@ -5899,24 +5882,9 @@ impl App {
             self.last_tick = Some(now);
         }
         if before.playing != after.playing || before.state != after.state {
-            self.invalidate(hwnd, self.layout.play.inflate(6.0, 6.0));
             // The card's primary action changes between 播放 and 暂停.
             self.invalidate(hwnd, self.layout.card_buttons[0].inflate(2.0, 2.0));
             self.last_tick = Some(now);
-        }
-        if (before.duration - after.duration).abs() > 0.01 {
-            self.invalidate(hwnd, self.layout.progress_hit);
-            self.invalidate(hwnd, self.layout.time_right);
-        }
-        if (before.volume - after.volume).abs() > 0.001 || before.muted != after.muted {
-            self.invalidate(hwnd, self.layout.volume_hit);
-            self.invalidate(hwnd, self.layout.mute.inflate(2.0, 2.0));
-        }
-        if before.shuffle != after.shuffle {
-            self.invalidate(hwnd, self.layout.shuffle.inflate(2.0, 2.0));
-        }
-        if before.repeat != after.repeat {
-            self.invalidate(hwnd, self.layout.repeat.inflate(2.0, 2.0));
         }
         if before.lyrics_rev != after.lyrics_rev || before.lyrics_line != after.lyrics_line {
             // The list itself is a child window; the parent only owns the
@@ -5972,7 +5940,6 @@ impl App {
             self.request_visible_covers();
         }
         if before.cover_rev != after.cover_rev {
-            self.invalidate(hwnd, self.layout.cover.inflate(1.0, 1.0));
             if self.page == Page::NowPlaying && self.layout.card_cover.width() > 0.0 {
                 self.invalidate(hwnd, self.layout.card_cover.inflate(1.0, 1.0));
             }
@@ -6123,16 +6090,7 @@ impl App {
             return;
         }
 
-        let duration = self.duration().max(0.1);
-        if !self.dragging_progress {
-            let old_ratio = (previous_position / duration).clamp(0.0, 1.0);
-            let new_ratio = (position_now / duration).clamp(0.0, 1.0);
-            self.invalidate_progress_edge(hwnd, old_ratio, new_ratio);
-            if position_now.floor() as i64 != previous_position.floor() as i64 {
-                self.invalidate(hwnd, self.layout.time_left);
-                self.invalidate(hwnd, self.layout.time_right);
-            }
-        }
+        let _ = (previous_position, position_now, hwnd);
     }
 
     fn tick_state(&self) -> TickState {
@@ -6141,11 +6099,6 @@ impl App {
             index: snapshot.current_index,
             playing: self.is_playing(),
             state: snapshot.state,
-            duration: self.duration(),
-            volume: snapshot.volume,
-            muted: snapshot.muted,
-            shuffle: snapshot.shuffle,
-            repeat: snapshot.repeat,
             lyrics_rev: snapshot.lyrics_rev,
             lyrics_background_rev: snapshot.lyrics_background_rev,
             background_image_rev: snapshot.background_image_rev,
@@ -6175,11 +6128,6 @@ impl App {
         // so the next tick does not invalidate a large slice of the bar.
         self.last_position = None;
         self.drag_preview = None;
-        self.invalidate(hwnd, self.layout.cover);
-        self.invalidate(hwnd, self.layout.track_text);
-        self.invalidate(hwnd, self.layout.progress_hit);
-        self.invalidate(hwnd, self.layout.time_left);
-        self.invalidate(hwnd, self.layout.time_right);
         match self.page {
             Page::NowPlaying => {
                 self.invalidate(hwnd, self.layout.card_cover);
@@ -6243,42 +6191,11 @@ impl App {
         }
     }
 
-    /// The progress bar only changes at its fill edge: repaint that sliver.
-    fn invalidate_progress_edge(&mut self, hwnd: HWND, old_ratio: f32, new_ratio: f32) {
-        let bar = self.layout.progress;
-        let old_x = bar.left + bar.width() * old_ratio;
-        let new_x = bar.left + bar.width() * new_ratio;
-        if (new_x - old_x).abs() < 0.05 {
-            return;
-        }
-        let left = old_x.min(new_x);
-        let right = old_x.max(new_x);
-        // Include the knob at the fill edge. The pressed knob is 18 DIP tall,
-        // so the invalidation must reach at least 9 DIP above/below the bar;
-        // a tighter band left white slivers at every drag position.
-        self.invalidate(
-            hwnd,
-            Rect::new(left - 6.0, bar.top - 12.0, right + 6.0, bar.bottom + 12.0),
-        );
-    }
-
     pub fn button_state(&self, target: Target, active: bool) -> ButtonState {
         self.ui.button_state(target, active)
     }
 
     fn hit_target(&self, x: f32, y: f32) -> Option<Target> {
-        if self.layout.nav_scrollbar.width() > 0.0
-            && self.sidebar_max_scroll() > 0.5
-            && self.layout.nav_scrollbar.inflate(3.0, 3.0).contains(x, y)
-        {
-            return Some(Target::SidebarScrollbar);
-        }
-        for index in 0..self.layout.nav.len() {
-            let item = self.nav_rect(index);
-            if item.contains(x, y) && self.layout.nav_viewport.contains(x, y) {
-                return Some(Target::Nav(index));
-            }
-        }
         if self.page == Page::Statistics {
             let stats = layout::statistics(&self.layout);
             if stats.refresh.inflate(2.0, 2.0).contains(x, y) {
@@ -6293,40 +6210,6 @@ impl App {
                     return Some(Target::StatsRecent(row as usize));
                 }
             }
-        }
-        if self.layout.play.inflate(6.0, 6.0).contains(x, y) {
-            return Some(Target::Play);
-        }
-        if self.layout.prev.contains(x, y) {
-            return Some(Target::Prev);
-        }
-        if self.layout.next.contains(x, y) {
-            return Some(Target::Next);
-        }
-        if self.layout.shuffle.inflate(2.0, 2.0).contains(x, y) {
-            return Some(Target::Shuffle);
-        }
-        if self.layout.repeat.inflate(2.0, 2.0).contains(x, y) {
-            return Some(Target::Repeat);
-        }
-        if self.layout.volume_hit.width() > 0.0 && self.layout.volume_hit.contains(x, y) {
-            return Some(Target::Volume);
-        }
-        if self.layout.mute.inflate(2.0, 2.0).contains(x, y) {
-            return Some(Target::Mute);
-        }
-        if self.layout.player_settings.inflate(2.0, 2.0).contains(x, y) {
-            return Some(Target::PlaySettings);
-        }
-        if self.layout.mini_player.width() > 0.0
-            && self.layout.mini_player.inflate(2.0, 2.0).contains(x, y)
-        {
-            return Some(Target::MiniPlayer);
-        }
-        if self.layout.desktop_lyrics.width() > 0.0
-            && self.layout.desktop_lyrics.inflate(2.0, 2.0).contains(x, y)
-        {
-            return Some(Target::DesktopLyrics);
         }
         if self.page == Page::Smart && self.page_sort_rect().inflate(2.0, 2.0).contains(x, y) {
             return Some(Target::SmartKind);
@@ -6368,12 +6251,6 @@ impl App {
             && self.layout.discover_refresh.inflate(2.0, 2.0).contains(x, y)
         {
             return Some(Target::DiscoverRefresh);
-        }
-        if self.layout.playlist.inflate(2.0, 2.0).contains(x, y) {
-            return Some(Target::Playlist);
-        }
-        if self.layout.progress_hit.contains(x, y) {
-            return Some(Target::Progress);
         }
         if matches!(
             self.page,
@@ -6680,20 +6557,6 @@ impl App {
 
     pub(crate) fn target_rect(&self, target: Target) -> Rect {
         match target {
-            Target::Nav(index) => self.nav_rect(index).inflate(2.0, 2.0),
-            Target::SidebarScrollbar => self.layout.nav_scrollbar.inflate(3.0, 3.0),
-            Target::Play => self.layout.play.inflate(6.0, 6.0),
-            Target::Prev => self.layout.prev.inflate(4.0, 4.0),
-            Target::Next => self.layout.next.inflate(4.0, 4.0),
-            Target::Shuffle => self.layout.shuffle.inflate(2.0, 2.0),
-            Target::Repeat => self.layout.repeat.inflate(2.0, 2.0),
-            Target::Volume => self.layout.volume_hit,
-            Target::Mute => self.layout.mute.inflate(2.0, 2.0),
-            Target::PlaySettings => self.layout.player_settings.inflate(2.0, 2.0),
-            Target::Playlist => self.layout.playlist.inflate(2.0, 2.0),
-            Target::MiniPlayer => self.layout.mini_player.inflate(2.0, 2.0),
-            Target::DesktopLyrics => self.layout.desktop_lyrics.inflate(2.0, 2.0),
-            Target::Progress => self.layout.progress_hit,
             Target::Row(index) => self.row_rect(index),
             Target::Scrollbar => self.scrollbar_rect(),
             Target::Sort => self.layout.sort.inflate(2.0, 2.0),
@@ -6882,24 +6745,12 @@ impl App {
                 || self.queue_drag_active;
             return;
         }
-        if self.dragging_volume {
-            self.set_volume_to_x(hwnd, x);
-            return;
-        }
-        if self.dragging_progress {
-            self.drag_progress_to(hwnd, x);
-            return;
-        }
         if self.dragging_scrollbar {
             self.scroll_to_y(hwnd, y);
             return;
         }
         if self.dragging_settings_scrollbar {
             self.settings_scroll_to_y(hwnd, y);
-            return;
-        }
-        if self.dragging_sidebar_scrollbar {
-            self.sidebar_scroll_to_y(hwnd, y);
             return;
         }
         let target = self.hit_target(x, y);
@@ -6922,11 +6773,6 @@ impl App {
     }
 
     pub fn on_press(&mut self, hwnd: HWND, x: f32, y: f32) {
-        if self.adjusting.take().is_some() {
-            if let Some(focus) = self.keyboard_focus {
-                self.invalidate(hwnd, self.target_rect(focus));
-            }
-        }
         if self.shortcut_capture.take().is_some() {
             // Any click leaves capture mode; the release handler may start it
             // again when the clicked row is another shortcut.
@@ -6935,15 +6781,6 @@ impl App {
         if self.gamepad_capture.take().is_some() {
             self.gamepad_capture_mask = 0;
             self.invalidate(hwnd, self.layout.content);
-        }
-        if self.hit_target(x, y) == Some(Target::SidebarScrollbar) {
-            self.ui.set_pressed(Some(Target::SidebarScrollbar));
-            self.dragging_sidebar_scrollbar = true;
-            unsafe {
-                SetCapture(hwnd);
-            }
-            self.sidebar_scroll_to_y(hwnd, y);
-            return;
         }
         let target = self.hit_target(x, y);
         let (old, new) = self.ui.set_pressed(target);
@@ -6975,39 +6812,6 @@ impl App {
     }
 
     pub fn on_click(&mut self, hwnd: HWND, x: f32, y: f32) {
-        for (index, item) in self.layout.nav.iter().enumerate() {
-            if item.contains(x, y) {
-                let page = Page::ALL[index];
-                // Keep the focus ring on the sidebar item when the page was
-                // switched from the focused nav row (keyboard/gamepad). Losing
-                // it made the next direction press reveal the player bar.
-                let keep_focus = self.keyboard_focus == Some(Target::Nav(index));
-                if page != self.page {
-                    self.set_page(page);
-                    self.invalidate_all(hwnd);
-                    if page == Page::Queue {
-                        // The filter frame sits between the header and the
-                        // list; a stale exposed-rect cache used to skip this
-                        // thin strip when coming from the library page.
-                        self.invalidate_force(hwnd, self.layout.queue_filter.inflate(6.0, 6.0));
-                    }
-                }
-                if keep_focus {
-                    self.focus_target(hwnd, Target::Nav(index));
-                }
-                return;
-            }
-        }
-
-        // Player-bar cover/title: jump to Now Playing from any page.
-        if self.layout.cover.contains(x, y) || self.layout.track_text.contains(x, y) {
-            if self.page != Page::NowPlaying {
-                self.set_page(Page::NowPlaying);
-                self.invalidate_all(hwnd);
-            }
-            return;
-        }
-
         // A synthetic click from the focus ring on an always-visible input box
         // (real mouse clicks land on the child EDIT and never reach here).
         if let Some(input) = self.current_input_target()
@@ -7473,94 +7277,11 @@ impl App {
             }
         }
 
-        // Playback settings flyout: a click outside closes it first.
+        // Playback settings flyout: a click outside closes it. The settings
+        // button itself is a shell widget and toggles the flyout there.
         let over_settings = self.layout.player_settings.inflate(2.0, 2.0).contains(x, y);
         if self.player_panel_open && !over_settings {
             self.set_player_panel(hwnd, false);
-        }
-        if over_settings {
-            self.set_player_panel(hwnd, !self.player_panel_open);
-            return;
-        }
-        if self.layout.shuffle.inflate(2.0, 2.0).contains(x, y) {
-            self.core.handle(Command::ToggleShuffle);
-            self.invalidate(hwnd, self.layout.shuffle.inflate(2.0, 2.0));
-            // A paused player has no animation timer, so the queue page would
-            // keep the old order until something else repainted it.
-            self.refresh_queue_view();
-            if self.page == Page::Queue {
-                self.scroll = self.scroll.clamp(0.0, self.max_scroll());
-                self.invalidate(hwnd, self.layout.header);
-                self.invalidate(hwnd, self.layout.list);
-                self.invalidate(hwnd, self.scrollbar_rect());
-            }
-            return;
-        }
-        if self.layout.repeat.inflate(2.0, 2.0).contains(x, y) {
-            self.core.handle(Command::CycleRepeat);
-            self.invalidate(hwnd, self.layout.repeat.inflate(2.0, 2.0));
-            return;
-        }
-        if self.layout.volume_hit.width() > 0.0 && self.layout.volume_hit.contains(x, y) {
-            self.dragging_volume = true;
-            unsafe {
-                SetCapture(hwnd);
-            }
-            self.set_volume_to_x(hwnd, x);
-            return;
-        }
-        if self.layout.mute.inflate(2.0, 2.0).contains(x, y) {
-            self.core.handle(Command::ToggleMute);
-            self.invalidate(hwnd, self.layout.volume_hit);
-            self.invalidate(hwnd, self.layout.mute.inflate(2.0, 2.0));
-            return;
-        }
-        if self.layout.playlist.inflate(2.0, 2.0).contains(x, y) {
-            if self.page != Page::Queue {
-                self.set_page(Page::Queue);
-                self.invalidate_all(hwnd);
-            }
-            return;
-        }
-        if self.layout.mini_player.width() > 0.0
-            && self.layout.mini_player.inflate(2.0, 2.0).contains(x, y)
-        {
-            self.core.handle(Command::ToggleMiniPlayer);
-            self.invalidate(hwnd, self.layout.mini_player.inflate(2.0, 2.0));
-            return;
-        }
-        if self.layout.desktop_lyrics.width() > 0.0
-            && self.layout.desktop_lyrics.inflate(2.0, 2.0).contains(x, y)
-        {
-            self.core.handle(Command::ToggleDesktopLyrics);
-            self.invalidate(hwnd, self.layout.desktop_lyrics.inflate(2.0, 2.0));
-            return;
-        }
-        if self.layout.play.inflate(6.0, 6.0).contains(x, y) {
-            self.toggle_play(hwnd);
-            return;
-        }
-        if self.layout.prev.contains(x, y) {
-            self.prev(hwnd);
-            return;
-        }
-        if self.layout.next.contains(x, y) {
-            self.next(hwnd);
-            return;
-        }
-        // Only the bar itself starts a drag; the padded hit area above/below
-        // is hover-only. Otherwise a press in the padding used to seek and
-        // then keep seeking on every mouse move, flooding the audio thread.
-        if self.layout.progress.inflate(4.0, 4.0).contains(x, y) {
-            self.dragging_progress = true;
-            self.drag_preview = Some(self.progress_time_at(x));
-            unsafe {
-                SetCapture(hwnd);
-            }
-            self.invalidate(hwnd, self.layout.progress_hit);
-            self.invalidate(hwnd, self.layout.time_left);
-            self.invalidate(hwnd, self.layout.time_right);
-            return;
         }
         if matches!(
             self.page,
@@ -7796,26 +7517,9 @@ impl App {
             self.invalidate(hwnd, self.layout.list);
             self.invalidate(hwnd, self.layout.scrollbar);
         }
-        if self.dragging_progress
-            && let Some(target) = self.drag_preview
-        {
-            // One engine seek per drag (captured press, seek on release).
-            let target = target.max(0.0);
-            self.core.handle(Command::SeekSecs(target as f64));
-            self.drag_preview = None;
-            self.last_position = Some(target);
-            self.last_tick = None;
-            self.invalidate(hwnd, self.layout.progress_hit);
-            self.invalidate(hwnd, self.layout.time_left);
-            self.invalidate(hwnd, self.layout.time_right);
-        }
-        let was_dragging =
-            self.dragging_progress || self.dragging_scrollbar || self.dragging_volume;
-        self.dragging_progress = false;
+        let was_dragging = self.dragging_scrollbar || self.dragging_settings_scrollbar;
         self.dragging_scrollbar = false;
         self.dragging_settings_scrollbar = false;
-        self.dragging_sidebar_scrollbar = false;
-        self.dragging_volume = false;
         if was_dragging {
             unsafe {
                 let _ = ReleaseCapture();
@@ -8556,26 +8260,9 @@ impl App {
     /// Controls reachable with Tab on the current page. Zero-sized controls
     /// (hidden sliders/buttons) are skipped so focus never lands on nothing.
     pub(crate) fn focus_targets(&self) -> Vec<Target> {
-        // Reading order: the sidebar top-to-bottom, then the page content
-        // top-to-bottom/left-to-right, then the player bar at the bottom. The
-        // previous order jumped sidebar -> player bar -> page controls, which
-        // made Tab/arrow focus look arbitrary.
-        let mut nav: Vec<Target> = (0..self.layout.nav.len()).map(Target::Nav).collect();
+        // Page controls only: the sidebar and player bar are crate `Ui`
+        // widgets in `shell.rs`; their order and weights live there.
         let mut page: Vec<Target> = Vec::new();
-        let mut player = vec![
-            Target::Shuffle,
-            Target::Repeat,
-            Target::Prev,
-            Target::Play,
-            Target::Next,
-            Target::Volume,
-            Target::Progress,
-            Target::Mute,
-            Target::PlaySettings,
-            Target::Playlist,
-            Target::MiniPlayer,
-            Target::DesktopLyrics,
-        ];
         if let Some(input) = self.current_input_target() {
             page.push(Target::Input(input));
         }
@@ -8671,21 +8358,15 @@ impl App {
             let (first, last) = self.visible_rows();
             page.extend((first..last).map(Target::Row));
         }
-        nav.retain(|target| self.focus_target_visible(*target));
         page.retain(|target| self.focus_target_visible(*target));
-        player.retain(|target| self.focus_target_visible(*target));
         page.sort_by(|left, right| self.focus_layout_order(*left, *right));
-        player.sort_by(|left, right| self.focus_layout_order(*left, *right));
-        nav.extend(page);
-        nav.extend(player);
-        nav
+        page
     }
 
     fn focus_target_visible(&self, target: Target) -> bool {
         let rect = self.target_rect(target);
         rect.width() > 0.0
             && rect.height() > 0.0
-            && (!matches!(target, Target::Nav(_)) || self.layout.nav_viewport.intersects(rect))
             && match target {
                 // A scrolled folder list can have fewer real rows than slots.
                 Target::FolderRemove(row) => {
@@ -8747,7 +8428,7 @@ impl App {
         true
     }
 
-    fn sidebar_scroll_to_y(&mut self, hwnd: HWND, y: f32) {
+    pub(crate) fn sidebar_scroll_to_y(&mut self, hwnd: HWND, y: f32) {
         let bar = self.layout.nav_scrollbar;
         let max = self.sidebar_max_scroll();
         if max <= 0.5 || bar.height() <= 0.0 {
@@ -8762,24 +8443,6 @@ impl App {
         let travel = (bar.height() - thumb).max(1.0);
         let ratio = ((y - bar.top - thumb * 0.5) / travel).clamp(0.0, 1.0);
         let target = (ratio * max).clamp(0.0, max);
-        self.scroll_sidebar_by(hwnd, target - self.sidebar_scroll);
-    }
-
-    /// Keep the focused/selected navigation item inside the viewport.
-    fn ensure_nav_visible(&mut self, hwnd: HWND, index: usize) {
-        if self.sidebar_max_scroll() <= 0.5 || index >= self.layout.nav.len() {
-            return;
-        }
-        let viewport = self.layout.nav_viewport;
-        let item = self.layout.nav[index];
-        let top = item.top - self.sidebar_scroll;
-        let target = if top < viewport.top {
-            self.sidebar_scroll - (viewport.top - top)
-        } else if top + item.height() > viewport.bottom {
-            self.sidebar_scroll + (top + item.height() - viewport.bottom)
-        } else {
-            return;
-        };
         self.scroll_sidebar_by(hwnd, target - self.sidebar_scroll);
     }
 
@@ -8885,51 +8548,13 @@ impl App {
         }
     }
 
-    pub fn focus_rect(&self) -> Option<Rect> {
-        // The drawn ring and the invalidated rectangle must be identical:
-        // an extra inflation here left a 1 DIP sliver of the old XOR ring
-        // behind every time Tab moved the focus.
-        self.keyboard_focus.map(|target| self.target_rect(target))
-    }
-
     pub(crate) fn keyboard_focus(&self) -> Option<Target> {
         self.keyboard_focus
     }
 
-    /// A player-bar slider is in explicit edit mode (solid accent frame).
-    pub fn adjusting_active(&self) -> bool {
-        self.adjusting.is_some()
-    }
-
-    /// First gamepad "A" press when no ring is visible. Landing on the first
-    /// sidebar entry would activate a page switch; a list page focuses its
-    /// first visible row, the settings page its first row, everything else the
-    /// play button.
-    pub fn reveal_gamepad_focus(&mut self, hwnd: HWND) {
-        if self.keyboard_focus.is_some() {
-            return;
-        }
-        let target = if self.page == Page::Settings && self.settings_tab != SettingsTab::Library {
-            Target::SettingsRow(0)
-        } else if self.page_shows_rows() && self.row_count() > 0 {
-            // Only pages that actually draw the virtual list may focus a row.
-            // Now Playing still has a queue behind it; focusing `Row(0)` there
-            // drew a ring over a nonexistent row.
-            let (first, last) = self.visible_rows();
-            if first < last {
-                Target::Row(first)
-            } else {
-                Target::Play
-            }
-        } else {
-            Target::Play
-        };
-        self.focus_target(hwnd, target);
-    }
-
     /// Pages whose content is the virtual row list. Shared by the Tab order and
     /// the gamepad reveal so both agree on where rows exist.
-    fn page_shows_rows(&self) -> bool {
+    pub(crate) fn page_shows_rows(&self) -> bool {
         matches!(
             self.page,
             Page::Queue
@@ -8948,20 +8573,32 @@ impl App {
         if self.keyboard_focus == Some(target) {
             return;
         }
-        if self.adjusting.is_some_and(|editing| editing != target) {
-            self.adjusting = None;
-        }
         if let Some(old) = self.keyboard_focus {
             self.invalidate(hwnd, self.target_rect(old));
         }
         self.keyboard_focus = Some(target);
         match target {
-            Target::Nav(index) => self.ensure_nav_visible(hwnd, index),
             Target::Row(index) => self.ensure_row_visible(hwnd, index),
             Target::SettingsRow(index) => self.ensure_setting_row_visible(hwnd, index),
             _ => {}
         }
         self.invalidate(hwnd, self.target_rect(target));
+    }
+
+    /// Focus change driven by the crate `Ui` (Tab/arrow/pointer kept the UI
+    /// focus in sync). `None` clears the legacy page focus.
+    pub(crate) fn set_keyboard_focus_from_ui(&mut self, hwnd: HWND, target: Option<Target>) {
+        if self.keyboard_focus == target {
+            return;
+        }
+        match target {
+            Some(target) => self.focus_target(hwnd, target),
+            None => {
+                if let Some(old) = self.keyboard_focus.take() {
+                    self.invalidate(hwnd, self.target_rect(old));
+                }
+            }
+        }
     }
 
     fn move_focus(&mut self, hwnd: HWND, forward: bool) {
@@ -9034,82 +8671,6 @@ impl App {
             self.set_settings_tab(hwnd, tabs[next]);
             return;
         }
-        let step = self.core.settings.playback.seek_step_secs as f32;
-        // The player-bar sliders use an explicit edit mode, like the native
-        // text inputs: A/Enter/Space enters, B/Esc/Backspace leaves. Without
-        // it the arrows only move the focus ring, so the status bar cannot
-        // trap directional navigation.
-        if let (Some(editing), Some(focus)) = (self.adjusting, self.keyboard_focus)
-            && editing == focus
-        {
-            if matches!(virtual_key, 0x1B | 0x08) {
-                self.adjusting = None;
-                self.invalidate(hwnd, self.target_rect(focus));
-                return;
-            }
-            match focus {
-                Target::Volume => match virtual_key {
-                    0x25 | 0x28 => {
-                        self.change_volume(hwnd, -0.05);
-                        return;
-                    }
-                    0x27 | 0x26 => {
-                        self.change_volume(hwnd, 0.05);
-                        return;
-                    }
-                    0x24 => {
-                        self.set_volume(0.0);
-                        self.invalidate(hwnd, self.layout.volume_hit);
-                        return;
-                    }
-                    0x23 => {
-                        self.set_volume(1.0);
-                        self.invalidate(hwnd, self.layout.volume_hit);
-                        return;
-                    }
-                    _ => {}
-                },
-                Target::Progress => match virtual_key {
-                    0x25 => {
-                        self.seek_by(hwnd, -step);
-                        return;
-                    }
-                    0x27 => {
-                        self.seek_by(hwnd, step);
-                        return;
-                    }
-                    // Vertical arrows do nothing while seeking; leaving is
-                    // B/Esc/Backspace so a slip cannot move the ring.
-                    0x26 | 0x28 => return,
-                    0x24 => {
-                        self.seek_to_secs(hwnd, 0.0);
-                        return;
-                    }
-                    0x23 => {
-                        self.seek_to_secs(hwnd, self.duration() as f64);
-                        return;
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-            if matches!(virtual_key, 0x0D | 0x20) {
-                return;
-            }
-        }
-        // Enter/Space (gamepad A) on a player-bar slider enters edit mode.
-        if matches!(virtual_key, 0x0D | 0x20)
-            && matches!(
-                self.keyboard_focus,
-                Some(Target::Volume) | Some(Target::Progress)
-            )
-        {
-            self.adjusting = self.keyboard_focus;
-            if let Some(target) = self.keyboard_focus {
-                self.invalidate(hwnd, self.target_rect(target));
-            }
-            return;
-        }
         // Settings rows use direct activation (so Choice cycles instead of
         // selecting the middle segment), while rows behave like a click.
         if let Some(focus) = self.keyboard_focus {
@@ -9121,11 +8682,6 @@ impl App {
                         let count = self.settings_tab.fields().len() as i32;
                         if (0..count).contains(&next) {
                             self.focus_target(hwnd, Target::SettingsRow(next as usize));
-                        } else {
-                            // Leaving the row list at the top/bottom continues
-                            // through the rest of the accessibility targets
-                            // instead of trapping focus on the settings page.
-                            self.move_focus(hwnd, delta > 0);
                         }
                         return;
                     }
@@ -9203,15 +8759,8 @@ impl App {
             }
         }
         // Enter/Space activates the focused control, exactly like a real click
-        // (including dialogs and native pickers). Sliders were handled above
-        // (they enter edit mode instead of jumping to the click position).
+        // (including dialogs and native pickers).
         if self.keyboard_focus.is_some() && matches!(virtual_key, 0x0D | 0x20) {
-            if matches!(
-                self.keyboard_focus,
-                Some(Target::Volume) | Some(Target::Progress)
-            ) {
-                return;
-            }
             self.activate_focus(hwnd);
             return;
         }
@@ -9276,6 +8825,7 @@ impl App {
                 _ => {}
             }
         }
+        let step = self.core.settings.playback.seek_step_secs as f32;
         if self.page == Page::Folders && virtual_key == 0x08 {
             // Backspace: parent directory.
             self.core.handle(Command::BrowseUp);
@@ -9320,7 +8870,6 @@ impl App {
         self.page = page;
         // The focus ring belongs to the old page's controls.
         self.keyboard_focus = None;
-        self.adjusting = None;
         // Capture rows live on the settings page; leaving it cancels them.
         self.shortcut_capture = None;
         self.gamepad_capture = None;
@@ -9373,7 +8922,6 @@ impl App {
     pub fn toggle_play(&mut self, hwnd: HWND) {
         self.core.handle(Command::PlayPause);
         self.last_tick = None;
-        self.invalidate(hwnd, self.layout.play.inflate(6.0, 6.0));
         if self.page == Page::NowPlaying {
             // The card action label flips between 播放 and 暂停.
             self.invalidate(hwnd, self.layout.card_buttons[0].inflate(2.0, 2.0));
@@ -9409,19 +8957,19 @@ impl App {
             return;
         }
         self.core.handle(Command::SetVolume(after));
-        self.invalidate(hwnd, self.layout.volume_hit);
-        self.invalidate(hwnd, self.layout.mute.inflate(2.0, 2.0));
+        let _ = hwnd;
     }
 
-    fn set_volume_to_x(&mut self, hwnd: HWND, x: f32) {
-        let bar = self.layout.volume_slider;
-        if bar.width() <= 0.0 {
-            return;
-        }
-        let ratio = ((x - bar.left) / bar.width()).clamp(0.0, 1.0);
-        self.core.handle(Command::SetVolume(ratio));
-        self.invalidate(hwnd, bar.inflate(10.0, 10.0));
-        self.invalidate(hwnd, self.layout.mute.inflate(2.0, 2.0));
+    /// Shell progress drag preview: show the dragged position in the time
+    /// labels without seeking until the release.
+    pub(crate) fn preview_progress(&mut self, seconds: f32) {
+        self.drag_preview = Some(seconds.max(0.0));
+    }
+
+    /// Commit the shell progress slider's release as one engine seek.
+    pub(crate) fn commit_progress(&mut self, hwnd: HWND, seconds: f32) {
+        self.drag_preview = None;
+        self.seek_to_secs(hwnd, seconds.max(0.0) as f64);
     }
 
     /// Show/hide the playback settings flyout.
@@ -9453,28 +9001,6 @@ impl App {
         std::mem::take(&mut self.painter_cache_clear_requested)
     }
 
-    fn progress_time_at(&self, x: f32) -> f32 {
-        let ratio = ((x - self.layout.progress.left) / self.layout.progress.width().max(1.0))
-            .clamp(0.0, 1.0);
-        ratio * self.duration()
-    }
-
-    /// Update the drag preview only; no engine seek happens until release.
-    fn drag_progress_to(&mut self, hwnd: HWND, x: f32) {
-        let target = self.progress_time_at(x);
-        let old = self.drag_preview.unwrap_or_else(|| self.position());
-        if (old - target).abs() < 0.01 {
-            return;
-        }
-        self.drag_preview = Some(target);
-        let duration = self.duration().max(0.1);
-        self.invalidate_progress_edge(hwnd, old / duration, target / duration);
-        if old.floor() as i64 != target.floor() as i64 {
-            self.invalidate(hwnd, self.layout.time_left);
-            self.invalidate(hwnd, self.layout.time_right);
-        }
-    }
-
     pub fn seek_by(&mut self, hwnd: HWND, seconds: f32) {
         let target = (self.position() + seconds).clamp(0.0, self.duration());
         self.seek_to_secs(hwnd, target as f64);
@@ -9489,9 +9015,7 @@ impl App {
         // the seek asynchronously, so reading it back here would still return
         // the old position.
         self.last_position = Some(seconds.max(0.0) as f32);
-        self.invalidate(hwnd, self.layout.progress_hit);
-        self.invalidate(hwnd, self.layout.time_left);
-        self.invalidate(hwnd, self.layout.time_right);
+        let _ = hwnd;
     }
 
     /// Drag the queue scrollbar: map the cursor to the thumb travel.

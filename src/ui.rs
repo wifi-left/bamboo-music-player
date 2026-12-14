@@ -5,25 +5,12 @@
 //! 2. feed hover/press/focus updates through [`Interaction`],
 //! 3. ask for a [`ButtonState`] when painting.
 
-/// One hoverable/clickable region.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One hoverable/clickable page region.
+///
+/// Shell controls (sidebar rows, header actions are page-specific; transport,
+/// volume and progress) live on the crate `Ui` widget model in `shell.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
-    Nav(usize),
-    /// Scrollbar for the sidebar navigation when it does not fit.
-    SidebarScrollbar,
-    /// Player bar transport and tools.
-    Shuffle,
-    Repeat,
-    Play,
-    Prev,
-    Next,
-    Volume,
-    Mute,
-    PlaySettings,
-    Playlist,
-    MiniPlayer,
-    DesktopLyrics,
-    Progress,
     Row(usize),
     Scrollbar,
     Sort,
@@ -107,7 +94,7 @@ pub enum Target {
 }
 
 /// Per-row download manager actions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DownloadAction {
     Retry,
     Cancel,
@@ -116,7 +103,7 @@ pub enum DownloadAction {
 }
 
 /// Native text inputs owned by the shell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Input {
     Search,
     Extensions,

@@ -20,6 +20,10 @@ pub fn density_row_height(settings: &crate::config::ThemeSettings) -> f32 {
 }
 
 /// Map the player's persisted theme settings to the shared crate model.
+pub(crate) fn crate_theme_settings(theme: &ThemeSettings) -> bamboo_native_ui::ThemeSettings {
+    to_crate_theme(theme)
+}
+
 fn to_crate_theme(theme: &ThemeSettings) -> bamboo_native_ui::ThemeSettings {
     bamboo_native_ui::ThemeSettings {
         accent: theme.accent,

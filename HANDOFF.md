@@ -22,7 +22,10 @@
   `Palette` 派生后投影为 `COLORREF`，删除重复颜色运算）与票据 03
   （同一 UI 线程 `EventLoop` 托管多窗口；独立歌词窗口与歌词编辑窗口改由
   `WindowBuilder`/`Host` 创建并保留旧逻辑桥接；播放设置浮层与歌词子窗体
-  仍是主窗口的原生子窗体）。
+  仍是主窗口的原生子窗体）与票据 08（新宿主下覆盖层/歌词子窗体接线验证：
+  便携模式开启桌面歌词与迷你播放器可正常启动、D2D 软件目标发布，歌词子窗体
+  行为保持；空闲实测约 0.02% 系统 CPU、私有内存约 8MB；`--self-test`/
+  `--bench 3` 通过）。
   - 基线（2026-12-14，加依赖前）：`cargo build` 0 warning；`cargo test`
     273 passed / 0 failed / 6 ignored；`--self-test` painted=true, frames=3；
     `--bench 3` ticks=124 frames=124 avg_paint=616us private=18.1MB ws=40.9MB。

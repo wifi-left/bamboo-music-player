@@ -35,6 +35,7 @@ pub use self::core::{
 };
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
@@ -45,18 +46,22 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bamboo_native_ui::backend::Renderer;
-use bamboo_native_ui::{EventLoop, Host, PaintCtx, WindowBuilder, WindowHandle};
+use bamboo_native_ui::{
+    Color, ColorWindow, Dialog, DialogId, DialogResult, EventLoop, FileDialog, FontChoice,
+    FontDialog, Host, MessageAnswer, MessageButtons, MessageDialog, MessageIcon, PaintCtx, Rgba,
+    WindowBuilder, WindowHandle,
+};
 use crossbeam_channel::Receiver;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 use windows::Win32::Foundation::{
-    COLORREF, GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateFontW, CreateSolidBrush, DeleteObject, FONT_CHARSET,
     FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, GetDC, GetMonitorInfoW,
-    GetTextMetricsW, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, LOGFONTW,
+    GetTextMetricsW, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC,
     ScreenToClient, SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
 };
@@ -69,10 +74,6 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
-};
-use windows::Win32::UI::Controls::Dialogs::{
-    CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CF_FORCEFONTEXIST, CF_INITTOLOGFONTSTRUCT,
-    CF_NOVERTFONTS, CF_SCREENFONTS, CHOOSECOLORW, CHOOSEFONTW, ChooseColorW, ChooseFontW,
 };
 use windows::Win32::UI::Controls::{
     DRAWITEMSTRUCT, ICC_STANDARD_CLASSES, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX,
@@ -104,10 +105,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW,
     GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
     GetWindowTextW,
-    HWND_TOPMOST, HMENU, IDYES, IsIconic, IsWindowVisible, IsZoomed, KillTimer,
-    MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING,
-    MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage,
+    HWND_TOPMOST, HMENU, IsIconic, IsWindowVisible, IsZoomed, KillTimer, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, MoveWindow, PostMessageW, PostQuitMessage,
     SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOW, SW_SHOWMAXIMIZED,
     SW_SHOWMINIMIZED, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
@@ -458,8 +457,6 @@ struct State {
     list_brush: HBRUSH,
     /// Palette used by the native EDIT/LISTBOX brushes above.
     palette: crate::theme::Palette,
-    /// Custom colors remembered by the native color picker.
-    custom_colors: [COLORREF; 16],
     /// Last mini-player settings sent to the overlay. A change forces a full
     /// state push even while paused (no animation timer is running).
     mini_key: Option<MiniSettingsKey>,
@@ -486,6 +483,8 @@ struct State {
     /// Current `GAMEPAD_TIMER` period. Faster while the player owns the
     /// foreground so short taps are not missed by 100 ms sampling.
     gamepad_interval: u32,
+    /// A "close to tray" confirmation dialog already chose exit.
+    close_confirmed: bool,
 }
 
 struct Mode {
@@ -905,6 +904,7 @@ impl Host for MainHost {
             }
             .0;
             flush_window_requests(window);
+            flush_dialog_requests(window);
             return Some(result);
         }
         if crate_handles_main_message(message) {
@@ -919,6 +919,7 @@ impl Host for MainHost {
         };
         let result = unsafe { legacy_window_proc(hwnd, routed, WPARAM(wparam), LPARAM(lparam)) }.0;
         flush_window_requests(window);
+        flush_dialog_requests(window);
         Some(result)
     }
 
@@ -999,7 +1000,10 @@ impl Host for MainHost {
             return;
         };
         match start_main(hwnd, mode) {
-            Ok(()) => flush_window_requests(window),
+            Ok(()) => {
+                flush_window_requests(window);
+                flush_dialog_requests(window);
+            }
             Err(err) => {
                 self.outcome.borrow_mut().error = Some(err.to_string());
                 window.quit(1);
@@ -1037,7 +1041,35 @@ impl Host for MainHost {
         window: &mut WindowHandle<'_>,
     ) -> bool {
         let hwnd = HWND(window.hwnd() as *mut _);
-        main_close_allowed(hwnd, reason)
+        if matches!(reason, bamboo_native_ui::CloseReason::User)
+            && unsafe { state_mut(hwnd) }.is_some_and(|state| state.close_confirmed)
+        {
+            return true;
+        }
+        let allowed = main_close_allowed(hwnd, reason);
+        if !allowed && matches!(reason, bamboo_native_ui::CloseReason::User) {
+            flush_dialog_requests(window);
+        }
+        allowed
+    }
+
+    fn dialog_finished(
+        &mut self,
+        id: DialogId,
+        result: DialogResult,
+        window: &mut WindowHandle<'_>,
+    ) {
+        let owner = window.hwnd();
+        if let Some(continuation) = take_dialog_continuation(owner, id) {
+            continuation(result);
+        }
+        let hwnd = HWND(owner as *mut _);
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            state.app.invalidate_after_modal(hwnd);
+            state.app.invalidate_all(hwnd);
+            unsafe { sync_timer(hwnd) };
+        }
+        flush_dialog_requests(window);
     }
 
     fn destroying(&mut self, window: &mut WindowHandle<'_>) {
@@ -1491,7 +1523,6 @@ fn start_main(hwnd: HWND, mode: Mode) -> windows::core::Result<()> {
             edit_brush,
             list_brush,
             palette,
-            custom_colors: default_custom_colors(),
             mini_key: None,
             desktop_key: None,
             last_page: None,
@@ -1502,6 +1533,7 @@ fn start_main(hwnd: HWND, mode: Mode) -> windows::core::Result<()> {
             gamepad: Gamepad::new(),
             gamepad_running: false,
             gamepad_interval: 0,
+            close_confirmed: false,
             last_input: Instant::now(),
             last_trim: Instant::now(),
         });
@@ -1886,84 +1918,6 @@ fn set_edit_text(edit: HWND, text: &str) {
     let _ = unsafe { SetWindowTextW(edit, windows::core::PCWSTR(wide.as_ptr())) };
 }
 
-/// Sixteen custom swatches remembered by the native color picker.
-fn default_custom_colors() -> [COLORREF; 16] {
-    [
-        COLORREF(0x00FF_FFFF),
-        COLORREF(0x00C0_C0C0),
-        COLORREF(0x0080_8080),
-        COLORREF(0x0040_4040),
-        COLORREF(0x0000_0000),
-        COLORREF(0x008F_E0B5),
-        COLORREF(0x004C_5AFF),
-        COLORREF(0x00A7_8BFA),
-        COLORREF(0x00FB_9278),
-        COLORREF(0x00F5_BE5A),
-        COLORREF(0x0078_C8D2),
-        COLORREF(0x0059_6EFF),
-        COLORREF(0x00FF_6B6B),
-        COLORREF(0x006B_FF95),
-        COLORREF(0x00FF_D9_5C),
-        COLORREF(0x00B0_6BFF),
-    ]
-}
-
-/// Native `ChooseColorW` dialog. Returns the chosen RGB, or `None` when the
-/// user cancels. `custom` is the 16-slot custom palette (BGR COLORREF).
-fn choose_color(hwnd: HWND, initial: [u8; 3], custom: &mut [COLORREF; 16]) -> Option<[u8; 3]> {
-    let mut dialog = CHOOSECOLORW {
-        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
-        hwndOwner: hwnd,
-        rgbResult: COLORREF(
-            ((initial[2] as u32) << 16) | ((initial[1] as u32) << 8) | initial[0] as u32,
-        ),
-        lpCustColors: custom.as_mut_ptr(),
-        Flags: CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR,
-        ..Default::default()
-    };
-    if unsafe { ChooseColorW(&mut dialog) }.as_bool() {
-        let value = dialog.rgbResult.0;
-        Some([
-            (value & 0xff) as u8,
-            ((value >> 8) & 0xff) as u8,
-            ((value >> 16) & 0xff) as u8,
-        ])
-    } else {
-        None
-    }
-}
-
-/// Native `ChooseFontW` dialog. Returns the chosen face name, or `None` when
-/// cancelled.
-fn choose_font(hwnd: HWND, current: Option<&str>) -> Option<String> {
-    let mut logfont = LOGFONTW::default();
-    if let Some(name) = current {
-        for (slot, unit) in logfont
-            .lfFaceName
-            .iter_mut()
-            .zip(name.encode_utf16().take(31))
-        {
-            *slot = unit;
-        }
-    }
-    let mut dialog = CHOOSEFONTW {
-        lStructSize: std::mem::size_of::<CHOOSEFONTW>() as u32,
-        hwndOwner: hwnd,
-        lpLogFont: &mut logfont,
-        Flags: CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_FORCEFONTEXIST | CF_NOVERTFONTS,
-        ..Default::default()
-    };
-    if !unsafe { ChooseFontW(&mut dialog) }.as_bool() {
-        return None;
-    }
-    let len = logfont
-        .lfFaceName
-        .iter()
-        .position(|unit| *unit == 0)
-        .unwrap_or(logfont.lfFaceName.len());
-    Some(String::from_utf16_lossy(&logfont.lfFaceName[..len]))
-}
-
 /// Recreate the native EDIT/LISTBOX brushes when the theme changes, and ask
 /// the control to repaint so the new background is visible immediately.
 fn sync_native_brushes(state: &mut State) {
@@ -2248,6 +2202,104 @@ fn toggle_lyrics_window(hwnd: HWND) {
         let maximized = state.app.core.session.lyrics_window_maximized;
         open_lyrics_window(hwnd, true, maximized);
     }
+}
+
+/// A dialog request queued from a legacy handler. The main or editor `Host`
+/// flushes it after the callback returns so the modal never re-enters a
+/// borrowed window state.
+struct QueuedDialog {
+    dialog: Dialog,
+    continuation: Box<dyn FnOnce(DialogResult)>,
+}
+
+thread_local! {
+    static DIALOG_REQUESTS: RefCell<Vec<QueuedDialog>> = const { RefCell::new(Vec::new()) };
+    static DIALOG_PENDING: RefCell<HashMap<(isize, u32), Box<dyn FnOnce(DialogResult)>>> =
+        RefCell::new(HashMap::new());
+}
+
+pub(crate) fn queue_dialog(dialog: impl Into<Dialog>, continuation: impl FnOnce(DialogResult) + 'static) {
+    DIALOG_REQUESTS.with(|queue| {
+        queue.borrow_mut().push(QueuedDialog {
+            dialog: dialog.into(),
+            continuation: Box::new(continuation),
+        })
+    });
+}
+
+pub(crate) fn flush_dialog_requests(window: &mut WindowHandle<'_>) {
+    let owner = window.hwnd();
+    loop {
+        let request = DIALOG_REQUESTS.with(|queue| queue.borrow_mut().pop());
+        let Some(request) = request else {
+            break;
+        };
+        let id = window.show_dialog(request.dialog);
+        DIALOG_PENDING.with(|pending| {
+            pending
+                .borrow_mut()
+                .insert((owner, id.0), request.continuation);
+        });
+    }
+}
+
+pub(crate) fn take_dialog_continuation(
+    owner: isize,
+    id: DialogId,
+) -> Option<Box<dyn FnOnce(DialogResult)>> {
+    DIALOG_PENDING.with(|pending| pending.borrow_mut().remove(&(owner, id.0)))
+}
+
+/// Ask a yes/no question and run `on_yes` when the user confirms.
+pub(crate) fn confirm_dialog(
+    title: impl Into<String>,
+    text: impl Into<String>,
+    icon: MessageIcon,
+    on_yes: impl FnOnce() + 'static,
+) {
+    queue_dialog(
+        MessageDialog::new(text)
+            .title(title)
+            .icon(icon)
+            .buttons(MessageButtons::YesNo),
+        move |result| {
+            if matches!(result, DialogResult::Message(Some(MessageAnswer::Yes))) {
+                on_yes();
+            }
+        },
+    );
+}
+
+pub(crate) fn pick_file_dialog(
+    dialog: FileDialog,
+    on_pick: impl FnOnce(Option<std::path::PathBuf>) + 'static,
+) {
+    queue_dialog(dialog, move |result| {
+        let path = match result {
+            DialogResult::File(Some(path)) => Some(std::path::PathBuf::from(path)),
+            _ => None,
+        };
+        on_pick(path);
+    });
+}
+
+fn pick_font_dialog(
+    current: Option<String>,
+    on_pick: impl FnOnce(Option<String>) + 'static,
+) {
+    let dialog = match current {
+        Some(name) if !name.trim().is_empty() => {
+            FontDialog::new().initial(FontChoice::new(name, 13.5))
+        }
+        _ => FontDialog::new(),
+    };
+    queue_dialog(dialog, move |result| {
+        let family = match result {
+            DialogResult::Font(Some(choice)) => Some(choice.family),
+            _ => None,
+        };
+        on_pick(family);
+    });
 }
 
 /// Deferred secondary-window creation. A crate window can only be created
@@ -2564,62 +2616,58 @@ fn remember_main_window(hwnd: HWND) {
         .remember_main_window(Some(pos), Some((width, height)), maximized);
 }
 
-/// Modal "open audio files" picker shared by the card button and Ctrl+O.
-/// Must be called after the caller's `State` borrow has ended.
+/// "Open audio files" picker shared by the card button and Ctrl+O. The
+/// dialog is queued and its continuation applies the chosen files.
 fn pick_audio_files(hwnd: HWND) {
-    let Some(paths) = rfd::FileDialog::new()
-        .add_filter(
+    let dialog = FileDialog::open()
+        .filter(
             crate::i18n::tr("音频"),
-            &[
-                "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "ape", "wv", "aiff",
-                "alac",
-            ],
+            "*.mp3;*.flac;*.wav;*.m4a;*.aac;*.ogg;*.opus;*.wma;*.ape;*.wv;*.aiff;*.alac",
         )
-        .pick_files()
-    else {
-        return;
-    };
-    if let Some(state) = unsafe { state_mut(hwnd) } {
-        let before = state.app.core.snapshot().queue.len();
-        state
-            .app
-            .core
-            .handle(crate::core::app::Command::AddPaths(paths));
-        let after = state.app.core.snapshot().queue.len();
-        state.app.refresh_queue_view();
-        state.app.invalidate_all(hwnd);
-        if after > before {
-            let added = after - before;
+        .multi_select(true);
+    queue_dialog(dialog, move |result| {
+        let paths: Vec<std::path::PathBuf> = match result {
+            DialogResult::Files(Some(paths)) => paths.into_iter().map(std::path::PathBuf::from).collect(),
+            _ => return,
+        };
+        if paths.is_empty() {
+            return;
+        }
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            let before = state.app.core.snapshot().queue.len();
             state
                 .app
-                .push_toast(hwnd, crate::trf!("已加入 {} 首", added), false);
-        } else if after == 0 {
-            state.app.push_toast(
-                hwnd,
-                crate::i18n::tr("没有找到可播放的文件"),
-                true,
-            );
+                .core
+                .handle(crate::core::app::Command::AddPaths(paths));
+            let after = state.app.core.snapshot().queue.len();
+            state.app.refresh_queue_view();
+            state.app.invalidate_all(hwnd);
+            if after > before {
+                let added = after - before;
+                state
+                    .app
+                    .push_toast(hwnd, crate::trf!("已加入 {} 首", added), false);
+            } else if after == 0 {
+                state
+                    .app
+                    .push_toast(hwnd, crate::i18n::tr("没有找到可播放的文件"), true);
+            }
+            sync_lyrics(state, hwnd);
+            sync_panel(state, hwnd);
+            unsafe { sync_timer(hwnd) };
         }
-        sync_lyrics(state, hwnd);
-        sync_panel(state, hwnd);
-        unsafe { sync_timer(hwnd) };
-    }
+    });
 }
 
 fn show_error(hwnd: HWND, title: &str, message: &str) {
-    let body: Vec<u16> = message.encode_utf16().chain([0]).collect();
-    let caption: Vec<u16> = title.encode_utf16().chain([0]).collect();
-    unsafe {
-        let _ = MessageBoxW(
-            Some(hwnd),
-            PCWSTR(body.as_ptr()),
-            PCWSTR(caption.as_ptr()),
-            MB_OK | MB_ICONERROR,
-        );
-    }
-    if let Some(state) = unsafe { state_mut(hwnd) } {
-        state.app.invalidate_after_modal(hwnd);
-    }
+    let _ = hwnd;
+    queue_dialog(
+        MessageDialog::new(message.to_string())
+            .title(title.to_string())
+            .icon(MessageIcon::Error)
+            .buttons(MessageButtons::Ok),
+        |_| {},
+    );
 }
 
 /// Grow the outer window so the client keeps at least 640×460 logical DIP
@@ -2648,101 +2696,94 @@ fn grow_to_min_client(hwnd: HWND, width_px: i32, height_px: i32, dpi: f32) {
     };
 }
 
-/// Settings import/export/reset. Runs after the click borrow ends so the
-/// native dialogs can pump messages.
+/// Settings import/export/reset. Dialog results arrive through the host's
+/// `dialog_finished` callback after the legacy handler has returned.
 fn perform_settings_action(hwnd: HWND, action: crate::app::SettingsAction) {
     use crate::app::SettingsAction as Action;
     match action {
         Action::Export => {
-            let Some(path) = rfd::FileDialog::new()
-                .add_filter(crate::i18n::tr("JSON 设置文件"), &["json"])
-                .set_file_name("bamboo-settings.json")
-                .save_file()
-            else {
-                return;
-            };
-            let result = unsafe { state_mut(hwnd) }
-                .map(|state| state.app.core.export_settings(&path));
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                match result {
-                    Some(Ok(())) => {
-                        state.app.push_toast(
+            let dialog = FileDialog::save()
+                .filter(crate::i18n::tr("JSON 设置文件"), "*.json")
+                .initial_name("bamboo-settings.json");
+            pick_file_dialog(dialog, move |path| {
+                let Some(path) = path else {
+                    return;
+                };
+                let result = unsafe { state_mut(hwnd) }
+                    .map(|state| state.app.core.export_settings(&path));
+                if let Some(state) = unsafe { state_mut(hwnd) } {
+                    match result {
+                        Some(Ok(())) => {
+                            state.app.push_toast(
+                                hwnd,
+                                crate::trf!("设置已导出：{}", path.display()),
+                                false,
+                            );
+                        }
+                        Some(Err(err)) => state.app.push_toast(
                             hwnd,
-                            crate::trf!("设置已导出：{}", path.display()),
-                            false,
-                        );
+                            crate::trf!("导出设置失败：{}", err),
+                            true,
+                        ),
+                        None => {}
                     }
-                    Some(Err(err)) => state.app.push_toast(
-                        hwnd,
-                        crate::trf!("导出设置失败：{}", err),
-                        true,
-                    ),
-                    None => {}
+                    unsafe { sync_timer(hwnd) };
                 }
-                unsafe { sync_timer(hwnd) };
-            }
+            });
         }
         Action::Import => {
-            let Some(path) = rfd::FileDialog::new()
-                .add_filter(crate::i18n::tr("JSON 设置文件"), &["json"])
-                .pick_file()
-            else {
-                return;
-            };
-            let result = unsafe { state_mut(hwnd) }
-                .map(|state| state.app.core.import_settings(&path));
-            match result {
-                Some(Ok(())) => {
+            let dialog = FileDialog::open()
+                .filter(crate::i18n::tr("JSON 设置文件"), "*.json");
+            pick_file_dialog(dialog, move |path| {
+                let Some(path) = path else {
+                    return;
+                };
+                let result = unsafe { state_mut(hwnd) }
+                    .map(|state| state.app.core.import_settings(&path));
+                match result {
+                    Some(Ok(())) => {
+                        apply_reloaded_settings(hwnd);
+                        if let Some(state) = unsafe { state_mut(hwnd) } {
+                            state
+                                .app
+                                .push_toast(hwnd, crate::i18n::tr("设置已导入"), false);
+                            unsafe { sync_timer(hwnd) };
+                        }
+                    }
+                    Some(Err(err)) => {
+                        if let Some(state) = unsafe { state_mut(hwnd) } {
+                            state.app.push_toast(
+                                hwnd,
+                                crate::trf!("导入设置失败：{}", err),
+                                true,
+                            );
+                            unsafe { sync_timer(hwnd) };
+                        } else {
+                            show_error(hwnd, crate::i18n::tr("导入设置失败"), &err);
+                        }
+                    }
+                    None => {}
+                }
+            });
+        }
+        Action::Reset => {
+            confirm_dialog(
+                "Bamboo Music Player",
+                "恢复所有设置为默认值？\r\n这会移除自定义颜色、歌词/overlay 样式和目录设置。",
+                MessageIcon::Warning,
+                move || {
+                    if let Some(state) = unsafe { state_mut(hwnd) } {
+                        state.app.core.reset_settings();
+                    }
                     apply_reloaded_settings(hwnd);
                     if let Some(state) = unsafe { state_mut(hwnd) } {
                         state
                             .app
-                            .push_toast(hwnd, crate::i18n::tr("设置已导入"), false);
+                            .push_toast(hwnd, crate::i18n::tr("设置已恢复默认"), false);
                         unsafe { sync_timer(hwnd) };
                     }
-                }
-                Some(Err(err)) => {
-                    if let Some(state) = unsafe { state_mut(hwnd) } {
-                        state.app.push_toast(
-                            hwnd,
-                            crate::trf!("导入设置失败：{}", err),
-                            true,
-                        );
-                        unsafe { sync_timer(hwnd) };
-                    } else {
-                        show_error(hwnd, crate::i18n::tr("导入设置失败"), &err);
-                    }
-                }
-                None => {}
-            }
-        }
-        Action::Reset => {
-            let prompt: Vec<u16> = crate::i18n::tr(
-                "恢复所有设置为默认值？\r\n这会移除自定义颜色、歌词/overlay 样式和目录设置。",
-            )
-            .encode_utf16()
-            .chain([0])
-            .collect();
-            let answer = unsafe {
-                MessageBoxW(
-                    Some(hwnd),
-                    PCWSTR(prompt.as_ptr()),
-                    w!("Bamboo Music Player"),
-                    MB_YESNO | MB_ICONWARNING,
-                )
-            };
-            if answer == IDYES {
-                if let Some(state) = unsafe { state_mut(hwnd) } {
-                    state.app.core.reset_settings();
-                }
-                apply_reloaded_settings(hwnd);
-                if let Some(state) = unsafe { state_mut(hwnd) } {
-                    state
-                        .app
-                        .push_toast(hwnd, crate::i18n::tr("设置已恢复默认"), false);
-                    unsafe { sync_timer(hwnd) };
-                }
-            }
+                },
+            );
         }
         Action::OpenWebPanel => {
             let url = unsafe { state_mut(hwnd) }
@@ -2810,37 +2851,36 @@ fn apply_reloaded_settings(hwnd: HWND) {
     unsafe { sync_timer(hwnd) };
 }
 
-/// Modal playlist picker shared by the queue header, jump list and IPC.
+/// Playlist picker shared by the queue header, jump list and IPC.
 fn pick_playlist(hwnd: HWND) {
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter("Bamboo Playlist", &["mp3list", "m3u", "m3u8"])
-        .pick_file()
-    else {
-        return;
-    };
-    if let Some(state) = unsafe { state_mut(hwnd) } {
-        state
-            .app
-            .core
-            .handle(crate::core::app::Command::AddPaths(vec![path]));
-        state.app.refresh_queue_view();
-        state.app.invalidate_all(hwnd);
-        let count = state.app.core.snapshot().queue.len();
-        state.app.push_toast(
-            hwnd,
-            if count > 0 {
-                crate::trf!("歌单已载入 · {} 首", count)
-            } else {
-                crate::i18n::tr("歌单为空或无法读取").to_string()
-            },
-            count == 0,
-        );
-        sync_lyrics(state, hwnd);
-        sync_panel(state, hwnd);
-        sync_overlays(state, hwnd);
-        sync_system(state, hwnd);
-        unsafe { sync_timer(hwnd) };
-    }
+    let dialog = FileDialog::open().filter("Bamboo Playlist", "*.mp3list;*.m3u;*.m3u8");
+    pick_file_dialog(dialog, move |path| {
+        let Some(path) = path else {
+            return;
+        };
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            state
+                .app
+                .core
+                .handle(crate::core::app::Command::AddPaths(vec![path]));
+            state.app.refresh_queue_view();
+            state.app.invalidate_all(hwnd);
+            let count = state.app.core.snapshot().queue.len();
+            state.app.push_toast(
+                hwnd,
+                if count > 0 {
+                    crate::trf!("歌单已载入 · {} 首", count)
+                } else {
+                    crate::i18n::tr("歌单为空或无法读取").to_string()
+                },
+                count == 0,
+            );
+            sync_lyrics(state, hwnd);
+            sync_panel(state, hwnd);
+            sync_overlays(state, hwnd);
+            unsafe { sync_timer(hwnd) };
+        }
+    });
 }
 
 /// Command-line switches created by jump-list tasks and forwarded by a second
@@ -4763,19 +4803,12 @@ fn show_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
             }
         }
         ROW_MENU_CLEAR => {
-            let prompt = format!("{}?", crate::i18n::tr("清空列表"));
-            let wide: Vec<u16> = prompt.encode_utf16().chain([0]).collect();
-            let answer = unsafe {
-                MessageBoxW(
-                    Some(hwnd),
-                    PCWSTR(wide.as_ptr()),
-                    w!("Bamboo Music Player"),
-                    MB_YESNO | MB_ICONQUESTION,
-                )
-            };
-            if answer == IDYES {
-                return RowMenuOutcome::ClearQueue;
-            }
+            confirm_dialog(
+                "Bamboo Music Player",
+                format!("{}?", crate::i18n::tr("清空列表")),
+                MessageIcon::Question,
+                move || apply_row_menu(hwnd, RowMenuOutcome::ClearQueue),
+            );
         }
         ROW_MENU_LIBRARY_REMOVE => {
             let prompt = format!(
@@ -4784,18 +4817,13 @@ fn show_row_menu(hwnd: HWND, data: RowMenuData) -> RowMenuOutcome {
                 data.title,
                 crate::i18n::tr("只从索引移除，不会删除文件。")
             );
-            let wide: Vec<u16> = prompt.encode_utf16().chain([0]).collect();
-            let answer = unsafe {
-                MessageBoxW(
-                    Some(hwnd),
-                    PCWSTR(wide.as_ptr()),
-                    w!("Bamboo Music Player"),
-                    MB_YESNO | MB_ICONQUESTION,
-                )
-            };
-            if answer == IDYES {
-                return RowMenuOutcome::LibraryRemove(data.index);
-            }
+            let index = data.index;
+            confirm_dialog(
+                "Bamboo Music Player",
+                prompt,
+                MessageIcon::Question,
+                move || apply_row_menu(hwnd, RowMenuOutcome::LibraryRemove(index)),
+            );
         }
         _ => {}
     }
@@ -5632,24 +5660,18 @@ fn main_close_allowed(hwnd: HWND, reason: bamboo_native_ui::CloseReason) -> bool
             false
         }
         crate::config::CloseBehavior::Ask => {
-            let message: Vec<u16> = "退出 Bamboo Music Player？\r\n选择“否”将最小化到托盘。"
-                .encode_utf16()
-                .chain([0])
-                .collect();
-            let answer = unsafe {
-                MessageBoxW(
-                    Some(hwnd),
-                    PCWSTR(message.as_ptr()),
-                    w!("Bamboo Music Player"),
-                    MB_YESNO | MB_ICONQUESTION,
-                )
-            };
-            if answer == IDYES {
-                true
-            } else {
-                let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-                false
-            }
+            confirm_dialog(
+                "Bamboo Music Player",
+                "退出 Bamboo Music Player？\r\n选择“否”将最小化到托盘。",
+                MessageIcon::Question,
+                move || {
+                    if let Some(state) = unsafe { state_mut(hwnd) } {
+                        state.close_confirmed = true;
+                    }
+                    let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                },
+            );
+            false
         }
     }
 }
@@ -6149,29 +6171,20 @@ unsafe extern "system" fn legacy_window_proc(
                 .map(|state| state.app.take_stats_reset())
                 .unwrap_or(false);
             if stats_reset {
-                let prompt: Vec<u16> = crate::i18n::tr(
-                    "清除全部播放次数与最近播放记录？\r\n曲库文件不会被删除。",
-                )
-                .encode_utf16()
-                .chain([0])
-                .collect();
-                let answer = unsafe {
-                    MessageBoxW(
-                        Some(hwnd),
-                        PCWSTR(prompt.as_ptr()),
-                        w!("Bamboo Music Player"),
-                        MB_YESNO | MB_ICONWARNING,
-                    )
-                };
-                if answer == IDYES
-                    && let Some(state) = unsafe { state_mut(hwnd) }
-                {
-                    state
-                        .app
-                        .core
-                        .handle(crate::core::app::Command::LibraryResetStats);
-                    state.app.invalidate_all(hwnd);
-                }
+                confirm_dialog(
+                    "Bamboo Music Player",
+                    crate::i18n::tr("清除全部播放次数与最近播放记录？\r\n曲库文件不会被删除。"),
+                    MessageIcon::Warning,
+                    move || {
+                        if let Some(state) = unsafe { state_mut(hwnd) } {
+                            state
+                                .app
+                                .core
+                                .handle(crate::core::app::Command::LibraryResetStats);
+                            state.app.invalidate_all(hwnd);
+                        }
+                    },
+                );
             }
             let export_data = unsafe { state_mut(hwnd) }.and_then(|state| {
                 if !state.app.take_queue_export() {
@@ -6189,121 +6202,121 @@ unsafe extern "system" fn legacy_window_proc(
             if queue_import {
                 pick_playlist(hwnd);
             }
-            if let Some((tracks, bom)) = export_data
-                && let Some(mut path) = rfd::FileDialog::new()
-                    .add_filter("Bamboo Playlist", &["mp3list"])
-                    .set_file_name("playlist.mp3list")
-                    .save_file()
-            {
-                if path.extension().is_none() {
-                    path.set_extension("mp3list");
-                }
-                let result = crate::playlist::mp3list::export(&path, &tracks, bom);
-                if let Some(state) = unsafe { state_mut(hwnd) } {
-                    match result {
-                        Ok(count) => state.app.push_toast(
-                            hwnd,
-                            crate::trf!("歌单已导出：{} 首", count),
-                            false,
-                        ),
-                        Err(err) => state.app.push_toast(
-                            hwnd,
-                            crate::trf!("导出歌单失败：{}", err),
-                            true,
-                        ),
+            if let Some((tracks, bom)) = export_data {
+                let dialog = FileDialog::save()
+                    .filter("Bamboo Playlist", "*.mp3list")
+                    .initial_name("playlist.mp3list");
+                pick_file_dialog(dialog, move |path| {
+                    let Some(mut path) = path else { return };
+                    if path.extension().is_none() {
+                        path.set_extension("mp3list");
                     }
-                    unsafe { sync_timer(hwnd) };
-                }
+                    let result = crate::playlist::mp3list::export(&path, &tracks, bom);
+                    if let Some(state) = unsafe { state_mut(hwnd) } {
+                        match result {
+                            Ok(count) => state.app.push_toast(
+                                hwnd,
+                                crate::trf!("歌单已导出：{} 首", count),
+                                false,
+                            ),
+                            Err(err) => state.app.push_toast(
+                                hwnd,
+                                crate::trf!("导出歌单失败：{}", err),
+                                true,
+                            ),
+                        }
+                        unsafe { sync_timer(hwnd) };
+                    }
+                });
             }
             if queue_clear {
-                let prompt = format!("{}?", crate::i18n::tr("清空列表"));
-                let wide: Vec<u16> = prompt.encode_utf16().chain([0]).collect();
-                let answer = unsafe {
-                    MessageBoxW(
-                        Some(hwnd),
-                        PCWSTR(wide.as_ptr()),
-                        w!("Bamboo Music Player"),
-                        MB_YESNO | MB_ICONQUESTION,
-                    )
-                };
-                if answer == IDYES
-                    && let Some(state) = unsafe { state_mut(hwnd) }
-                {
-                    state
-                        .app
-                        .core
-                        .handle(crate::core::app::Command::ClearQueue);
-                    state.app.refresh_queue_view();
-                    state.app.invalidate_after_modal(hwnd);
-                    state
-                        .app
-                        .push_toast(hwnd, crate::i18n::tr("播放队列已清空"), false);
-                    sync_lyrics(state, hwnd);
-                    sync_panel(state, hwnd);
-                    unsafe { sync_timer(hwnd) };
-                }
+                confirm_dialog(
+                    "Bamboo Music Player",
+                    format!("{}?", crate::i18n::tr("清空列表")),
+                    MessageIcon::Question,
+                    move || {
+                        if let Some(state) = unsafe { state_mut(hwnd) } {
+                            state
+                                .app
+                                .core
+                                .handle(crate::core::app::Command::ClearQueue);
+                            state.app.refresh_queue_view();
+                            state.app.invalidate_after_modal(hwnd);
+                            state
+                                .app
+                                .push_toast(hwnd, crate::i18n::tr("播放队列已清空"), false);
+                            sync_lyrics(state, hwnd);
+                            sync_panel(state, hwnd);
+                            unsafe { sync_timer(hwnd) };
+                        }
+                    },
+                );
             }
             let pick = unsafe { state_mut(hwnd) }
                 .map(|state| state.app.take_pick_folder())
                 .unwrap_or(false);
             if pick {
-                if let Some(folder) = rfd::FileDialog::new().pick_folder()
-                    && let Some(state) = unsafe { state_mut(hwnd) }
-                {
-                    state
-                        .app
-                        .core
-                        .handle(crate::core::app::Command::LibraryAddFolder(folder));
-                    state.app.invalidate_all(hwnd);
-                    sync_edit_boxes(state, hwnd);
-                }
+                pick_file_dialog(FileDialog::folder(), move |folder| {
+                    let Some(folder) = folder else { return };
+                    if let Some(state) = unsafe { state_mut(hwnd) } {
+                        state
+                            .app
+                            .core
+                            .handle(crate::core::app::Command::LibraryAddFolder(folder));
+                        state.app.invalidate_all(hwnd);
+                        sync_edit_boxes(state, hwnd);
+                    }
+                });
             }
             let pick_stream = unsafe { state_mut(hwnd) }
                 .map(|state| state.app.take_stream_cache_pick())
                 .unwrap_or(false);
             if pick_stream {
-                if let Some(folder) = rfd::FileDialog::new().pick_folder()
-                    && let Some(state) = unsafe { state_mut(hwnd) }
-                {
-                    state
-                        .app
-                        .core
-                        .handle(crate::core::app::Command::SetStreamCacheDir(Some(folder)));
-                    state.app.core.flush_settings();
-                    state.app.invalidate_all(hwnd);
-                }
+                pick_file_dialog(FileDialog::folder(), move |folder| {
+                    let Some(folder) = folder else { return };
+                    if let Some(state) = unsafe { state_mut(hwnd) } {
+                        state
+                            .app
+                            .core
+                            .handle(crate::core::app::Command::SetStreamCacheDir(Some(folder)));
+                        state.app.core.flush_settings();
+                        state.app.invalidate_all(hwnd);
+                    }
+                });
             }
             let pick_download = unsafe { state_mut(hwnd) }
                 .map(|state| state.app.take_download_dir_pick())
                 .unwrap_or(false);
             if pick_download {
-                if let Some(folder) = rfd::FileDialog::new().pick_folder()
-                    && let Some(state) = unsafe { state_mut(hwnd) }
-                {
-                    state
-                        .app
-                        .core
-                        .handle(crate::core::app::Command::SetDownloadDir(Some(folder)));
-                    state.app.core.flush_settings();
-                    state.app.invalidate_all(hwnd);
-                }
+                pick_file_dialog(FileDialog::folder(), move |folder| {
+                    let Some(folder) = folder else { return };
+                    if let Some(state) = unsafe { state_mut(hwnd) } {
+                        state
+                            .app
+                            .core
+                            .handle(crate::core::app::Command::SetDownloadDir(Some(folder)));
+                        state.app.core.flush_settings();
+                        state.app.invalidate_all(hwnd);
+                    }
+                });
             }
             let pick_lyrics_bg = unsafe { state_mut(hwnd) }
                 .map(|state| state.app.take_lyrics_panel_image_pick())
                 .unwrap_or(false);
             if pick_lyrics_bg {
-                if let Some(file) = rfd::FileDialog::new()
-                    .add_filter("图片", &["png", "jpg", "jpeg", "webp", "bmp"])
-                    .pick_file()
-                    && let Some(state) = unsafe { state_mut(hwnd) }
-                {
-                    state
-                        .app
-                        .core
-                        .handle(crate::core::app::Command::SetLyricsPanelImage(Some(file)));
-                    state.app.core.flush_settings();
-                    state.app.invalidate_all(hwnd);
-                }
+                let dialog = FileDialog::open()
+                    .filter("图片", "*.png;*.jpg;*.jpeg;*.webp;*.bmp");
+                pick_file_dialog(dialog, move |file| {
+                    let Some(file) = file else { return };
+                    if let Some(state) = unsafe { state_mut(hwnd) } {
+                        state
+                            .app
+                            .core
+                            .handle(crate::core::app::Command::SetLyricsPanelImage(Some(file)));
+                        state.app.core.flush_settings();
+                        state.app.invalidate_all(hwnd);
+                    }
+                });
             }
             // "打开文件" on the Now Playing card (also Ctrl+O).
             let pick_files = unsafe { state_mut(hwnd) }
@@ -6316,19 +6329,21 @@ unsafe extern "system" fn legacy_window_proc(
             let pick_lyrics = unsafe { state_mut(hwnd) }
                 .map(|state| state.app.take_pick_lyrics())
                 .unwrap_or(false);
-            if pick_lyrics
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter(crate::i18n::tr("歌词"), &["lrc", "srt", "txt"])
-                    .pick_file()
-                && let Some(state) = unsafe { state_mut(hwnd) }
-            {
-                state
-                    .app
-                    .core
-                    .handle(crate::core::app::Command::LoadLyricsFile(path));
-                state.app.invalidate_all(hwnd);
-                sync_lyrics(state, hwnd);
-                sync_panel(state, hwnd);
+            if pick_lyrics {
+                let dialog = FileDialog::open()
+                    .filter(crate::i18n::tr("歌词"), "*.lrc;*.srt;*.txt");
+                pick_file_dialog(dialog, move |path| {
+                    let Some(path) = path else { return };
+                    if let Some(state) = unsafe { state_mut(hwnd) } {
+                        state
+                            .app
+                            .core
+                            .handle(crate::core::app::Command::LoadLyricsFile(path));
+                        state.app.invalidate_all(hwnd);
+                        sync_lyrics(state, hwnd);
+                        sync_panel(state, hwnd);
+                    }
+                });
             }
             unsafe { sync_timer(hwnd) };
             LRESULT(0)
@@ -6399,46 +6414,45 @@ unsafe extern "system" fn legacy_window_proc(
                     (None, false, false, false, false, false)
                 };
             if let Some((field, current)) = color_request {
-                // The native dialog pumps messages, so it runs after the
-                // `State` borrow ends (same rule as rfd dialogs).
-                let mut custom = unsafe { state_mut(hwnd) }
-                    .map(|state| state.custom_colors)
-                    .unwrap_or([COLORREF(0); 16]);
-                if let Some(color) = choose_color(hwnd, current, &mut custom) {
-                    if let Some(state) = unsafe { state_mut(hwnd) } {
-                        state.custom_colors = custom;
-                        state.app.apply_color(hwnd, field, color);
+                let initial = Rgba::opaque(Color::new(current[0], current[1], current[2]));
+                queue_dialog(ColorWindow::new(initial), move |result| {
+                    if let DialogResult::ColorWindow(Some(rgba)) = result
+                        && let Some(state) = unsafe { state_mut(hwnd) }
+                    {
+                        state.app.apply_color(
+                            hwnd,
+                            field,
+                            [rgba.color.r, rgba.color.g, rgba.color.b],
+                        );
                         sync_lyrics(state, hwnd);
                         sync_panel(state, hwnd);
                         sync_overlays(state, hwnd);
                     }
-                } else if let Some(state) = unsafe { state_mut(hwnd) } {
-                    state.custom_colors = custom;
-                }
+                });
             }
-            if bg_pick
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter(
-                        crate::i18n::tr("图片"),
-                        &["png", "jpg", "jpeg", "webp", "bmp", "gif"],
-                    )
-                    .pick_file()
-                && let Some(state) = unsafe { state_mut(hwnd) }
-            {
-                state
-                    .app
-                    .core
-                    .handle(crate::core::app::Command::SetDesktopLyricsBackgroundImage(
-                        Some(path),
-                    ));
-                state.app.core.flush_settings();
-                state.app.invalidate_all(hwnd);
-                sync_overlays(state, hwnd);
+            if bg_pick {
+                let dialog = FileDialog::open()
+                    .filter(crate::i18n::tr("图片"), "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif");
+                pick_file_dialog(dialog, move |path| {
+                    let Some(path) = path else { return };
+                    if let Some(state) = unsafe { state_mut(hwnd) } {
+                        state
+                            .app
+                            .core
+                            .handle(crate::core::app::Command::SetDesktopLyricsBackgroundImage(
+                                Some(path),
+                            ));
+                        state.app.core.flush_settings();
+                        state.app.invalidate_all(hwnd);
+                        sync_overlays(state, hwnd);
+                    }
+                });
             }
             if font_pick {
                 let current = unsafe { state_mut(hwnd) }
                     .and_then(|state| state.app.core.settings.desktop_lyrics.font_family.clone());
-                if let Some(name) = choose_font(hwnd, current.as_deref()) {
+                pick_font_dialog(current, move |name| {
+                    let Some(name) = name else { return };
                     if let Some(state) = unsafe { state_mut(hwnd) } {
                         state
                             .app
@@ -6450,12 +6464,13 @@ unsafe extern "system" fn legacy_window_proc(
                         state.app.invalidate_all(hwnd);
                         sync_overlays(state, hwnd);
                     }
-                }
+                });
             }
             if lyrics_font_pick {
                 let current = unsafe { state_mut(hwnd) }
                     .and_then(|state| state.app.core.settings.lyrics.font_family.clone());
-                if let Some(name) = choose_font(hwnd, current.as_deref()) {
+                pick_font_dialog(current, move |name| {
+                    let Some(name) = name else { return };
                     if let Some(state) = unsafe { state_mut(hwnd) } {
                         state.app.core.handle(
                             crate::core::app::Command::SetLyricsFontFamily(Some(name)),
@@ -6465,12 +6480,13 @@ unsafe extern "system" fn legacy_window_proc(
                         sync_lyrics(state, hwnd);
                         sync_overlays(state, hwnd);
                     }
-                }
+                });
             }
             if large_font_pick {
                 let current = unsafe { state_mut(hwnd) }
                     .and_then(|state| state.app.core.settings.large_lyrics.font_family.clone());
-                if let Some(name) = choose_font(hwnd, current.as_deref()) {
+                pick_font_dialog(current, move |name| {
+                    let Some(name) = name else { return };
                     if let Some(state) = unsafe { state_mut(hwnd) } {
                         state.app.core.handle(
                             crate::core::app::Command::SetLargeLyricsFontFamily(Some(name)),
@@ -6479,12 +6495,13 @@ unsafe extern "system" fn legacy_window_proc(
                         state.app.invalidate_all(hwnd);
                         sync_lyrics(state, hwnd);
                     }
-                }
+                });
             }
             if theme_font_pick {
                 let current = unsafe { state_mut(hwnd) }
                     .and_then(|state| state.app.core.settings.theme.font_family.clone());
-                if let Some(name) = choose_font(hwnd, current.as_deref()) {
+                pick_font_dialog(current, move |name| {
+                    let Some(name) = name else { return };
                     if let Some(state) = unsafe { state_mut(hwnd) } {
                         state.app.core.handle(
                             crate::core::app::Command::SetThemeFontFamily(Some(name)),
@@ -6492,7 +6509,7 @@ unsafe extern "system" fn legacy_window_proc(
                         state.app.core.flush_settings();
                         state.app.invalidate_all(hwnd);
                     }
-                }
+                });
             }
             let trans_font_pick = unsafe { state_mut(hwnd) }
                 .map(|state| state.app.take_desktop_trans_font_pick())
@@ -6501,7 +6518,8 @@ unsafe extern "system" fn legacy_window_proc(
                 let current = unsafe { state_mut(hwnd) }.and_then(|state| {
                     state.app.core.settings.desktop_lyrics.translation_font_family.clone()
                 });
-                if let Some(name) = choose_font(hwnd, current.as_deref()) {
+                pick_font_dialog(current, move |name| {
+                    let Some(name) = name else { return };
                     if let Some(state) = unsafe { state_mut(hwnd) } {
                         state.app.core.handle(
                             crate::core::app::Command::SetDesktopLyricsTranslationFontFamily(
@@ -6512,7 +6530,7 @@ unsafe extern "system" fn legacy_window_proc(
                         state.app.invalidate_all(hwnd);
                         sync_overlays(state, hwnd);
                     }
-                }
+                });
             }
             let footer_font_pick = unsafe { state_mut(hwnd) }
                 .map(|state| state.app.take_desktop_footer_font_pick())
@@ -6521,7 +6539,8 @@ unsafe extern "system" fn legacy_window_proc(
                 let current = unsafe { state_mut(hwnd) }.and_then(|state| {
                     state.app.core.settings.desktop_lyrics.footer_font_family.clone()
                 });
-                if let Some(name) = choose_font(hwnd, current.as_deref()) {
+                pick_font_dialog(current, move |name| {
+                    let Some(name) = name else { return };
                     if let Some(state) = unsafe { state_mut(hwnd) } {
                         state.app.core.handle(
                             crate::core::app::Command::SetDesktopLyricsFooterFontFamily(Some(
@@ -6532,7 +6551,7 @@ unsafe extern "system" fn legacy_window_proc(
                         state.app.invalidate_all(hwnd);
                         sync_overlays(state, hwnd);
                     }
-                }
+                });
             }
             let settings_action = unsafe { state_mut(hwnd) }
                 .and_then(|state| state.app.take_settings_action());
@@ -6542,22 +6561,21 @@ unsafe extern "system" fn legacy_window_proc(
             let background_pick = unsafe { state_mut(hwnd) }
                 .map(|state| state.app.take_background_image_pick())
                 .unwrap_or(false);
-            if background_pick
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter(
-                        crate::i18n::tr("图片"),
-                        &["png", "jpg", "jpeg", "webp", "bmp", "gif"],
-                    )
-                    .pick_file()
-                && let Some(state) = unsafe { state_mut(hwnd) }
-            {
-                state
-                    .app
-                    .core
-                    .handle(crate::core::app::Command::SetBackgroundImage(Some(path)));
-                state.app.core.flush_settings();
-                state.app.invalidate_all(hwnd);
-                unsafe { sync_timer(hwnd) };
+            if background_pick {
+                let dialog = FileDialog::open()
+                    .filter(crate::i18n::tr("图片"), "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif");
+                pick_file_dialog(dialog, move |path| {
+                    let Some(path) = path else { return };
+                    if let Some(state) = unsafe { state_mut(hwnd) } {
+                        state
+                            .app
+                            .core
+                            .handle(crate::core::app::Command::SetBackgroundImage(Some(path)));
+                        state.app.core.flush_settings();
+                        state.app.invalidate_all(hwnd);
+                        unsafe { sync_timer(hwnd) };
+                    }
+                });
             }
             // Switching to/from the Debug tab starts or stops its 2 s live
             // diagnostics heartbeat even while playback is paused.
@@ -7218,28 +7236,30 @@ unsafe extern "system" fn legacy_window_proc(
                     unsafe { sync_timer(hwnd) };
                 }
                 LyricsMenuOutcome::Import => {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter(crate::i18n::tr("歌词"), &["lrc", "srt", "txt"])
-                        .pick_file()
-                        && let Some(state) = unsafe { state_mut(hwnd) }
-                    {
-                        state
-                            .app
-                            .core
-                            .handle(crate::core::app::Command::LoadLyricsFile(path));
-                        state.app.invalidate_all(hwnd);
-                        sync_lyrics(state, hwnd);
-                        sync_panel(state, hwnd);
-                    }
+                    let dialog = FileDialog::open()
+                        .filter(crate::i18n::tr("歌词"), "*.lrc;*.srt;*.txt");
+                    pick_file_dialog(dialog, move |path| {
+                        let Some(path) = path else { return };
+                        if let Some(state) = unsafe { state_mut(hwnd) } {
+                            state
+                                .app
+                                .core
+                                .handle(crate::core::app::Command::LoadLyricsFile(path));
+                            state.app.invalidate_all(hwnd);
+                            sync_lyrics(state, hwnd);
+                            sync_panel(state, hwnd);
+                        }
+                    });
                 }
                 LyricsMenuOutcome::Export { text, name, dir } => {
-                    let mut dialog = rfd::FileDialog::new()
-                        .add_filter("LRC", &["lrc"])
-                        .set_file_name(&name);
+                    let mut dialog = FileDialog::save()
+                        .filter("LRC", "*.lrc")
+                        .initial_name(name);
                     if let Some(dir) = dir {
-                        dialog = dialog.set_directory(dir);
+                        dialog = dialog.initial_dir(dir.display().to_string());
                     }
-                    if let Some(mut path) = dialog.save_file() {
+                    pick_file_dialog(dialog, move |path| {
+                        let Some(mut path) = path else { return };
                         if path.extension().is_none() {
                             path.set_extension("lrc");
                         }
@@ -7247,16 +7267,17 @@ unsafe extern "system" fn legacy_window_proc(
                             Ok(()) => info!("lyrics exported to {}", path.display()),
                             Err(err) => warn!("export lyrics failed: {err}"),
                         }
-                    }
+                    });
                 }
                 LyricsMenuOutcome::Share(job) => {
-                    let mut dialog = rfd::FileDialog::new()
-                        .add_filter("PNG", &["png"])
-                        .set_file_name(&job.name);
+                    let mut dialog = FileDialog::save()
+                        .filter("PNG", "*.png")
+                        .initial_name(job.name.clone());
                     if let Some(dir) = job.dir.clone() {
-                        dialog = dialog.set_directory(dir);
+                        dialog = dialog.initial_dir(dir.display().to_string());
                     }
-                    if let Some(mut path) = dialog.save_file() {
+                    pick_file_dialog(dialog, move |path| {
+                        let Some(mut path) = path else { return };
                         if path.extension().is_none() {
                             path.set_extension("png");
                         }
@@ -7276,7 +7297,7 @@ unsafe extern "system" fn legacy_window_proc(
                                 Err(err) => warn!("share card failed: {err}"),
                             }
                         });
-                    }
+                    });
                 }
             }
             LRESULT(0)
@@ -7526,5 +7547,49 @@ unsafe extern "system" fn legacy_window_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod shell_dialog_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    #[test]
+    fn pending_dialog_continuations_are_keyed_by_owner_and_id() {
+        let ran = Rc::new(AtomicUsize::new(0));
+        let first = ran.clone();
+        DIALOG_PENDING.with(|pending| {
+            pending
+                .borrow_mut()
+                .insert((11, 7), Box::new(move |_| { first.fetch_add(1, AtomicOrdering::SeqCst); }));
+        });
+        let second = ran.clone();
+        DIALOG_PENDING.with(|pending| {
+            pending
+                .borrow_mut()
+                .insert((22, 7), Box::new(move |_| { second.fetch_add(10, AtomicOrdering::SeqCst); }));
+        });
+        assert!(take_dialog_continuation(11, DialogId(7)).is_some());
+        assert!(take_dialog_continuation(11, DialogId(7)).is_none());
+        let other = take_dialog_continuation(22, DialogId(7)).expect("second owner still pending");
+        other(DialogResult::Message(None));
+        assert_eq!(ran.load(AtomicOrdering::SeqCst), 10);
+    }
+
+    #[test]
+    fn queued_dialog_runs_its_continuation_once() {
+        let ran = Rc::new(AtomicUsize::new(0));
+        let flag = ran.clone();
+        queue_dialog(MessageDialog::new("test"), move |result| {
+            if matches!(result, DialogResult::Message(None)) {
+                flag.fetch_add(1, AtomicOrdering::SeqCst);
+            }
+        });
+        let request = DIALOG_REQUESTS
+            .with(|queue| queue.borrow_mut().pop())
+            .expect("queued dialog present");
+        (request.continuation)(DialogResult::Message(None));
+        assert_eq!(ran.load(AtomicOrdering::SeqCst), 1);
     }
 }

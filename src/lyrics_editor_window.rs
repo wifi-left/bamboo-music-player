@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use bamboo_native_ui::backend::Renderer;
-use bamboo_native_ui::{Host, PaintCtx, WindowBuilder, WindowHandle};
+use bamboo_native_ui::{DialogId, DialogResult, FileDialog, Host, MessageDialog, MessageIcon, PaintCtx, WindowBuilder, WindowHandle};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateFontW, CreateSolidBrush, DeleteObject, FillRect, SetBkColor, SetTextColor, FONT_CHARSET,
@@ -26,8 +26,8 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetParent,
-    GetWindowTextLengthW, GetWindowTextW, GWLP_WNDPROC, IDYES, MB_ICONQUESTION,
-    MB_OK, MB_YESNO, MessageBoxW, MoveWindow, PostMessageW, SetWindowLongPtrW, SetWindowTextW,
+    GetWindowTextLengthW, GetWindowTextW, GWLP_WNDPROC,
+    MoveWindow, PostMessageW, SetWindowLongPtrW, SetWindowTextW,
     ShowWindow, SW_SHOW, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_KEYDOWN,
     WM_SETFONT, WS_CHILD, WS_VISIBLE, WS_VSCROLL, WNDPROC,
 };
@@ -72,6 +72,7 @@ struct EditorState {
     /// Text used to decide whether closing should ask for confirmation.
     initial: String,
     dirty: bool,
+    confirmed_close: bool,
 }
 
 pub struct LyricsEditorWindow {
@@ -208,7 +209,10 @@ impl Host for EditorHost {
             return None;
         }
         let hwnd = HWND(window.hwnd() as *mut _);
-        Some(unsafe { legacy_window_proc(hwnd, message, WPARAM(wparam), LPARAM(lparam)) }.0)
+        let result =
+            unsafe { legacy_window_proc(hwnd, message, WPARAM(wparam), LPARAM(lparam)) }.0;
+        crate::flush_dialog_requests(window);
+        Some(result)
     }
 
     fn started(&mut self, window: &mut WindowHandle<'_>) {
@@ -327,6 +331,7 @@ impl Host for EditorHost {
                 save_path: data.save_path,
                 initial: data.text,
                 dirty: false,
+                confirmed_close: false,
             });
             EDITOR_HWND.store(raw, Ordering::Relaxed);
             EDITOR_STATE.store(Box::into_raw(state) as isize, Ordering::Relaxed);
@@ -338,6 +343,7 @@ impl Host for EditorHost {
             self.created.set(Some(raw));
             Ok(())
         })();
+        crate::flush_dialog_requests(window);
         if let Err(err) = result {
             tracing::warn!(?err, "lyrics editor window unavailable");
             window.quit(1);
@@ -363,7 +369,39 @@ impl Host for EditorHost {
         window: &mut WindowHandle<'_>,
     ) -> bool {
         let hwnd = HWND(window.hwnd() as *mut _);
-        unsafe { close_allowed(hwnd) }
+        let (dirty, confirmed, main) = match state(hwnd) {
+            Some(state) => (state.dirty, state.confirmed_close, state.main),
+            None => return true,
+        };
+        if dirty && !confirmed {
+            let raw = hwnd.0 as isize;
+            crate::confirm_dialog("歌词编辑器", "放弃未保存的修改？", MessageIcon::Question, move || {
+                let editor = HWND(raw as *mut _);
+                if let Some(state) = state_mut(editor) {
+                    state.confirmed_close = true;
+                }
+                let _ = unsafe { PostMessageW(Some(editor), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            });
+            crate::flush_dialog_requests(window);
+            return false;
+        }
+        let _ = unsafe {
+            PostMessageW(Some(main), WM_APP_EDITOR_CLOSED, WPARAM(0), LPARAM(0))
+        };
+        true
+    }
+
+    fn dialog_finished(
+        &mut self,
+        id: DialogId,
+        result: DialogResult,
+        window: &mut WindowHandle<'_>,
+    ) {
+        let owner = window.hwnd();
+        if let Some(continuation) = crate::take_dialog_continuation(owner, id) {
+            continuation(result);
+        }
+        crate::flush_dialog_requests(window);
     }
 
     fn destroy(&mut self) {
@@ -492,90 +530,54 @@ fn edit_text(edit: HWND) -> String {
         .replace('\r', "\n")
 }
 
-/// Save the current text. Returns true when the editor should close.
-unsafe fn save(hwnd: HWND) -> bool {
-    let Some((text, save_path, main)) = state(hwnd).map(|state| {
-        (
-            edit_text(state.edit),
-            state.save_path.clone(),
-            state.main,
-        )
-    }) else {
-        return false;
+/// Save the current text. The file picker (when there is no default path)
+/// is queued and the write happens in its continuation.
+unsafe fn save_and_close(hwnd: HWND) {
+    let Some((text, save_path)) = state(hwnd).map(|state| (edit_text(state.edit), state.save_path.clone()))
+    else {
+        return;
     };
-    let path = match save_path {
-        Some(path) => path,
-        None => {
-            // rfd runs its own message loop; no `EditorState` borrow may be
-            // held across it.
-            let dialog = rfd::FileDialog::new()
-                .add_filter("LRC", &["lrc", "txt"])
-                .set_file_name("lyrics.lrc");
-            match dialog.save_file() {
-                Some(path) => path,
-                None => return false,
-            }
-        }
-    };
+    if let Some(path) = save_path {
+        write_and_close(hwnd, path, text);
+        return;
+    }
+    let dialog = FileDialog::save()
+        .filter("LRC", "*.lrc;*.txt")
+        .initial_name("lyrics.lrc");
+    let raw = hwnd.0 as isize;
+    crate::pick_file_dialog(dialog, move |path| {
+        let Some(path) = path else {
+            return;
+        };
+        let editor = HWND(raw as *mut _);
+        write_and_close(editor, path, text);
+    });
+}
+
+fn write_and_close(hwnd: HWND, path: std::path::PathBuf, text: String) {
     if let Err(err) = std::fs::write(&path, text.as_bytes()) {
-        let message: Vec<u16> = format!("保存失败：{err}").encode_utf16().chain([0]).collect();
-        let title: Vec<u16> = "歌词编辑器".encode_utf16().chain([0]).collect();
-        unsafe {
-            MessageBoxW(
-                Some(hwnd),
-                PCWSTR(message.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                MB_OK | MB_ICONQUESTION,
-            );
-        }
-        return false;
+        crate::queue_dialog(
+            MessageDialog::new(format!("保存失败：{err}"))
+                .title("歌词编辑器")
+                .icon(MessageIcon::Question),
+            |_| {},
+        );
+        return;
     }
     if let Some(state) = state_mut(hwnd) {
         state.save_path = Some(path.clone());
         state.initial = text;
         state.dirty = false;
     }
-    let path = Box::into_raw(Box::new(path));
-    unsafe {
-        let _ = PostMessageW(
-            Some(main),
-            WM_APP_EDITOR_SAVED,
-            WPARAM(0),
-            LPARAM(path as isize),
-        );
-    }
-    true
-}
-
-/// Ask about unsaved edits; true when the window may close.
-unsafe fn close_allowed(hwnd: HWND) -> bool {
-    if let Some(state) = state(hwnd)
-        && state.dirty
-    {
-        let message: Vec<u16> = "放弃未保存的修改？"
-            .encode_utf16()
-            .chain([0])
-            .collect();
-        let title: Vec<u16> = "歌词编辑器".encode_utf16().chain([0]).collect();
-        let answer = unsafe {
-            MessageBoxW(
-                Some(hwnd),
-                PCWSTR(message.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                MB_YESNO | MB_ICONQUESTION,
-            )
-        };
-        if answer != IDYES {
-            return false;
+    if let Some(state) = state(hwnd) {
+        let path = Box::into_raw(Box::new(path));
+        let main = state.main;
+        unsafe {
+            let _ =
+                PostMessageW(Some(main), WM_APP_EDITOR_SAVED, WPARAM(0), LPARAM(path as isize));
         }
     }
-    if let Some(state) = state(hwnd) {
-        let main = state.main;
-        let _ = unsafe {
-            PostMessageW(Some(main), WM_APP_EDITOR_CLOSED, WPARAM(0), LPARAM(0))
-        };
-    }
-    true
+    unsafe { request_close(hwnd) };
 }
 
 unsafe fn request_close(hwnd: HWND) {
@@ -637,9 +639,7 @@ unsafe extern "system" fn legacy_window_proc(
             let notification = ((wparam.0 >> 16) & 0xFFFF) as u32;
             match id {
                 ID_SAVE => {
-                    if unsafe { save(hwnd) } {
-                        unsafe { request_close(hwnd) };
-                    }
+                    unsafe { save_and_close(hwnd) };
                     return LRESULT(0);
                 }
                 ID_CANCEL => {
@@ -661,9 +661,7 @@ unsafe extern "system" fn legacy_window_proc(
             let key = wparam.0 as u16;
             let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
             if ctrl && key == b'S' as u16 {
-                if unsafe { save(hwnd) } {
-                    unsafe { request_close(hwnd) };
-                }
+                unsafe { save_and_close(hwnd) };
             } else if key == VK_ESCAPE.0 {
                 unsafe { request_close(hwnd) };
             }

@@ -34,7 +34,7 @@ pub use self::core::{
     overlay_protocol, platform, playlist, radio, util, web,
 };
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
@@ -900,10 +900,12 @@ impl Host for MainHost {
             if wparam < LEGACY_TIMER_BASE {
                 return None;
             }
-            return Some(unsafe {
+            let result = unsafe {
                 legacy_window_proc(hwnd, message, WPARAM(wparam), LPARAM(lparam))
             }
-            .0);
+            .0;
+            flush_window_requests(window);
+            return Some(result);
         }
         if crate_handles_main_message(message) {
             return None;
@@ -915,7 +917,9 @@ impl Host for MainHost {
         } else {
             message
         };
-        Some(unsafe { legacy_window_proc(hwnd, routed, WPARAM(wparam), LPARAM(lparam)) }.0)
+        let result = unsafe { legacy_window_proc(hwnd, routed, WPARAM(wparam), LPARAM(lparam)) }.0;
+        flush_window_requests(window);
+        Some(result)
     }
 
     fn resize(&mut self, _size: bamboo_native_ui::Size, _dpi: f32, window: &mut WindowHandle<'_>) {
@@ -994,9 +998,12 @@ impl Host for MainHost {
         let Some(mode) = self.mode.take() else {
             return;
         };
-        if let Err(err) = start_main(hwnd, mode) {
-            self.outcome.borrow_mut().error = Some(err.to_string());
-            window.quit(1);
+        match start_main(hwnd, mode) {
+            Ok(()) => flush_window_requests(window),
+            Err(err) => {
+                self.outcome.borrow_mut().error = Some(err.to_string());
+                window.quit(1);
+            }
         }
     }
 
@@ -2243,6 +2250,25 @@ fn toggle_lyrics_window(hwnd: HWND) {
     }
 }
 
+/// Deferred secondary-window creation. A crate window can only be created
+/// from a callback that holds a `WindowHandle`, so request handlers queue the
+/// builder and the main `Host` flushes it once the legacy handler returns.
+enum WindowRequest {
+    Lyrics {
+        main: HWND,
+        windowed: bool,
+        maximized: bool,
+    },
+    Editor {
+        main: HWND,
+        data: crate::lyrics_editor_window::EditorData,
+    },
+}
+
+thread_local! {
+    static WINDOW_REQUESTS: RefCell<Vec<WindowRequest>> = const { RefCell::new(Vec::new()) };
+}
+
 fn open_lyrics_window(hwnd: HWND, windowed: bool, maximized: bool) {
     let Some(state) = (unsafe { state_mut(hwnd) }) else {
         return;
@@ -2250,24 +2276,100 @@ fn open_lyrics_window(hwnd: HWND, windowed: bool, maximized: bool) {
     if state.lyrics_window.is_some() {
         return;
     }
-    let pos = state.app.core.session.lyrics_window_pos;
-    let size = state.app.core.session.lyrics_window_size;
-    match LyricsWindow::new(hwnd, pos, size, state.app.dpi, windowed, maximized) {
-        Ok(window) => {
-            state.lyrics_window = Some(window);
-            state.app.lyrics_window_open = true;
-            state
-                .app
-                .core
-                .remember_lyrics_window(true, windowed, maximized, None, None);
-            if let Some(window) = state.lyrics_window.as_mut() {
-                window.show(&state.app);
+    WINDOW_REQUESTS.with(|queue| {
+        queue.borrow_mut().push(WindowRequest::Lyrics {
+            main: hwnd,
+            windowed,
+            maximized,
+        })
+    });
+}
+
+fn flush_window_requests(window: &mut WindowHandle<'_>) {
+    loop {
+        let request = WINDOW_REQUESTS.with(|queue| queue.borrow_mut().pop());
+        let Some(request) = request else {
+            break;
+        };
+        match request {
+            WindowRequest::Lyrics {
+                main,
+                windowed,
+                maximized,
+            } => {
+                let Some(state) = (unsafe { state_mut(main) }) else {
+                    continue;
+                };
+                if state.lyrics_window.is_some() {
+                    continue;
+                }
+                let pos = state.app.core.session.lyrics_window_pos;
+                let size = state.app.core.session.lyrics_window_size;
+                let dpi = state.app.dpi;
+                let created = Rc::new(Cell::new(None));
+                let builder = crate::lyrics_window::window_builder(
+                    main,
+                    pos,
+                    size,
+                    dpi,
+                    windowed,
+                    maximized,
+                    created.clone(),
+                );
+                match window.create_window(builder) {
+                    Ok(()) => {
+                        let Some((raw_hwnd, raw_child)) = created.get() else {
+                            continue;
+                        };
+                        let win_hwnd = HWND(raw_hwnd as *mut _);
+                        let child_hwnd = HWND(raw_child as *mut _);
+                        if let Some(state) = unsafe { state_mut(main) } {
+                            state.lyrics_window =
+                                Some(crate::lyrics_window::LyricsWindow::adopt(win_hwnd, child_hwnd));
+                            state.app.lyrics_window_open = true;
+                            state.app.core.remember_lyrics_window(
+                                true, windowed, maximized, None, None,
+                            );
+                            if let Some(window) = state.lyrics_window.as_mut() {
+                                window.show(&state.app);
+                            }
+                            state.app.invalidate(main, state.app.layout.lyric_header);
+                        }
+                        info!(
+                            "standalone lyrics window opened (windowed={windowed}, maximized={maximized})"
+                        );
+                    }
+                    Err(err) => warn!("standalone lyrics window unavailable: {err}"),
+                }
             }
-            info!("standalone lyrics window opened (windowed={windowed}, maximized={maximized})");
+            WindowRequest::Editor { main, data } => {
+                let Some(state) = (unsafe { state_mut(main) }) else {
+                    continue;
+                };
+                if state.lyrics_editor.is_some() {
+                    continue;
+                }
+                let created = Rc::new(Cell::new(None));
+                let builder = crate::lyrics_editor_window::window_builder(main, data, created.clone());
+                match window.create_window(builder) {
+                    Ok(()) => {
+                        let Some(raw) = created.get() else {
+                            continue;
+                        };
+                        if let Some(state) = unsafe { state_mut(main) } {
+                            state.lyrics_editor = Some(
+                                crate::lyrics_editor_window::LyricsEditorWindow::adopt(HWND(
+                                    raw as *mut _,
+                                )),
+                            );
+                        }
+                        info!("lyrics editor opened");
+                    }
+                    Err(err) => warn!("lyrics editor unavailable: {err}"),
+                }
+            }
         }
-        Err(err) => warn!("standalone lyrics window unavailable: {err}"),
     }
-    state.app.invalidate(hwnd, state.app.layout.lyric_header);
 }
 
 fn close_lyrics_window(hwnd: HWND) {
@@ -2300,13 +2402,10 @@ fn open_lyrics_editor(hwnd: HWND) {
     if state.lyrics_editor.is_some() {
         return;
     }
-    match LyricsEditorWindow::new(hwnd, &state.app) {
-        Ok(editor) => {
-            state.lyrics_editor = Some(editor);
-            info!("lyrics editor opened");
-        }
-        Err(err) => warn!("lyrics editor unavailable: {err}"),
-    }
+    let data = crate::lyrics_editor_window::data(&state.app);
+    WINDOW_REQUESTS.with(|queue| {
+        queue.borrow_mut().push(WindowRequest::Editor { main: hwnd, data })
+    });
 }
 
 /// The editor window destroyed itself; drop the handle.

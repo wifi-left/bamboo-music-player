@@ -13,30 +13,32 @@
 //! [`WM_APP_LYRICS_CLOSED`] so the player clears its handle and remembers the
 //! mode/geometry.
 
+use std::cell::Cell;
 use std::mem::size_of;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    GetMonitorInfoW, HDC, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GWL_STYLE,
-    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST,
-    IDC_ARROW, IsIconic, IsWindowVisible, LoadCursorW, LoadIconW, MINMAXINFO, PostMessageW,
-    RegisterClassW, SW_HIDE, SW_SHOW, SW_SHOWMAXIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOWPLACEMENT, WM_APP,
-    WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_SIZE, WNDCLASSW,
-    WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    DefWindowProcW, DestroyWindow, GWL_STYLE, GetWindowPlacement, GetWindowRect, HTCAPTION,
+    HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, MINMAXINFO, PostMessageW, SW_HIDE,
+    SW_SHOW, SW_SHOWMAXIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
+    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOWPLACEMENT, WM_APP, WM_CAPTURECHANGED, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_SIZE, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
-use windows::core::{PCWSTR, Result, w};
+use bamboo_native_ui::backend::Renderer;
+use bamboo_native_ui::{Host, PaintCtx, WindowBuilder, WindowHandle};
+use tracing::warn;
 
 use crate::app::App;
 use crate::lyrics_screen::{Action, Screen};
@@ -53,8 +55,6 @@ pub const LYRICS_ACTION_PREV: usize = 1;
 pub const LYRICS_ACTION_PLAY_PAUSE: usize = 2;
 pub const LYRICS_ACTION_NEXT: usize = 3;
 
-const CLASS_NAME: PCWSTR = w!("BambooLyricsWindow");
-const TITLE: PCWSTR = w!("Bamboo 歌词");
 const DEFAULT_WIDTH: f32 = 900.0;
 const DEFAULT_HEIGHT: f32 = 620.0;
 const MIN_WIDTH: f32 = 640.0;
@@ -81,84 +81,10 @@ pub struct LyricsWindow {
 }
 
 impl LyricsWindow {
-    /// Create the window (hidden) and its lyric child. `pos`/`size` are in
-    /// DIPs, matching the values remembered in the session. `windowed = false`
-    /// starts borderless fullscreen on the window's monitor.
-    pub fn new(
-        main: HWND,
-        pos: Option<(f32, f32)>,
-        size: Option<(f32, f32)>,
-        dpi: f32,
-        windowed: bool,
-        maximized: bool,
-    ) -> Result<Self> {
-        unsafe {
-            let instance = GetModuleHandleW(None)?;
-            let icon = LoadIconW(Some(HINSTANCE(instance.0)), PCWSTR(1 as *const u16))
-                .unwrap_or_default();
-            let class = WNDCLASSW {
-                hInstance: HINSTANCE(instance.0),
-                hIcon: icon,
-                hCursor: LoadCursorW(None, IDC_ARROW)?,
-                hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(std::ptr::null_mut()),
-                lpszClassName: CLASS_NAME,
-                lpfnWndProc: Some(window_proc),
-                ..Default::default()
-            };
-            let _ = RegisterClassW(&class);
-
-            let scale = if dpi > 0.0 { dpi / 96.0 } else { 1.0 };
-            let width = (size.map(|value| value.0).unwrap_or(DEFAULT_WIDTH) * scale)
-                .round()
-                .max(MIN_WIDTH * scale) as i32;
-            let height = (size.map(|value| value.1).unwrap_or(DEFAULT_HEIGHT) * scale)
-                .round()
-                .max(MIN_HEIGHT * scale) as i32;
-            let (x, y) = match pos {
-                Some((left, top)) => (
-                    (left * scale).round() as i32,
-                    (top * scale).round() as i32,
-                ),
-                None => (CW_USEDEFAULT, CW_USEDEFAULT),
-            };
-            let hwnd = CreateWindowExW(
-                // Independent taskbar entry and no owner: the window must stay
-                // visible when the player is minimized or hidden to the tray.
-                WS_EX_APPWINDOW,
-                CLASS_NAME,
-                TITLE,
-                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                x,
-                y,
-                width,
-                height,
-                None,
-                None,
-                Some(HINSTANCE(instance.0)),
-                None,
-            )?;
-            let child = LyricsChild::new(hwnd)?;
-            let mut saved = RECT::default();
-            let _ = GetWindowRect(hwnd, &mut saved);
-            let state = Box::new(WindowState {
-                main,
-                child: child.hwnd(),
-                windowed,
-                maximized: windowed && maximized,
-                saved,
-                screen: Screen::new()?,
-            });
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
-            if !windowed {
-                enter_fullscreen(hwnd);
-                // `enter_fullscreen` reads the placement of a never-shown
-                // window (not maximized); keep the session's remembered
-                // maximize state for when the user leaves fullscreen.
-                if let Some(state) = window_state_mut(hwnd) {
-                    state.maximized = maximized;
-                }
-            }
-            Ok(Self { hwnd, child })
+    pub(crate) fn adopt(hwnd: HWND, child: HWND) -> Self {
+        Self {
+            hwnd,
+            child: LyricsChild::adopt(child),
         }
     }
 
@@ -265,6 +191,265 @@ impl LyricsWindow {
     }
 }
 
+pub(crate) fn window_builder(
+    main: HWND,
+    pos: Option<(f32, f32)>,
+    size: Option<(f32, f32)>,
+    dpi: f32,
+    windowed: bool,
+    maximized: bool,
+    created: Rc<Cell<Option<(isize, isize)>>>,
+) -> WindowBuilder {
+    let scale = if dpi > 0.0 { dpi / 96.0 } else { 1.0 };
+    let width = (size.map(|value| value.0).unwrap_or(DEFAULT_WIDTH) * scale)
+        .round()
+        .max(MIN_WIDTH * scale) as i32;
+    let height = (size.map(|value| value.1).unwrap_or(DEFAULT_HEIGHT) * scale)
+        .round()
+        .max(MIN_HEIGHT * scale) as i32;
+    let placement = pos.map(|(left, top)| {
+        (
+            (left * scale).round() as i32,
+            (top * scale).round() as i32,
+        )
+    });
+    let host = LyricsHost {
+        main,
+        placement,
+        width,
+        height,
+        windowed,
+        maximized,
+        created,
+        hwnd: None,
+    };
+    WindowBuilder::new(host)
+        .title("Bamboo 歌词")
+        .size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        .min_size(MIN_WIDTH, MIN_HEIGHT)
+        .icon_resource(1)
+        .app_window(true)
+        .resizable(true)
+        .maximizable(true)
+        .minimizable(true)
+        .renderer(Renderer::Gdi)
+        .start_visible(false)
+        .system_drop_target(false)
+}
+
+struct LyricsHost {
+    main: HWND,
+    placement: Option<(i32, i32)>,
+    width: i32,
+    height: i32,
+    windowed: bool,
+    maximized: bool,
+    created: Rc<Cell<Option<(isize, isize)>>>,
+    hwnd: Option<HWND>,
+}
+
+fn crate_handles_lyrics_message(message: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_ACTIVATE, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_MOVE, WM_NCCREATE, WM_NCDESTROY,
+        WM_SETFOCUS, WM_SETCURSOR, WM_SHOWWINDOW, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED,
+    };
+    matches!(
+        message,
+        WM_NCCREATE
+            | WM_NCDESTROY
+            | WM_CREATE
+            | WM_PAINT
+            | WM_ERASEBKGND
+            | WM_SIZE
+            | WM_DPICHANGED
+            | WM_SHOWWINDOW
+            | WM_ACTIVATE
+            | WM_WINDOWPOSCHANGED
+            | WM_MOVE
+            | WM_GETMINMAXINFO
+            | WM_CLOSE
+            | WM_DESTROY
+            | WM_SYSCOMMAND
+            | WM_SETFOCUS
+            | WM_KILLFOCUS
+            | WM_SETCURSOR
+    )
+}
+
+impl Host for LyricsHost {
+    fn paint(&mut self, ctx: &mut PaintCtx<'_>) {
+        let Some(hwnd) = self.hwnd else {
+            return;
+        };
+        let Some(raw_dc) = ctx.canvas.raw_gdi_dc() else {
+            return;
+        };
+        let scale = ctx.scale();
+        let mut bounds: Option<(i32, i32, i32, i32)> = None;
+        for rect in ctx.dirty {
+            let left = (rect.left * scale).floor() as i32;
+            let top = (rect.top * scale).floor() as i32;
+            let right = (rect.right * scale).ceil() as i32;
+            let bottom = (rect.bottom * scale).ceil() as i32;
+            bounds = Some(match bounds {
+                Some((bl, bt, br, bb)) => {
+                    (bl.min(left), bt.min(top), br.max(right), bb.max(bottom))
+                }
+                None => (left, top, right, bottom),
+            });
+        }
+        let paint = match bounds {
+            Some((left, top, right, bottom)) => RECT {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            None => RECT {
+                left: 0,
+                top: 0,
+                right: (ctx.size.width * scale).ceil() as i32,
+                bottom: (ctx.size.height * scale).ceil() as i32,
+            },
+        };
+        if let Some(state) = window_state_mut(hwnd) {
+            state
+                .screen
+                .paint(hwnd, HDC(raw_dc as *mut _), paint);
+        }
+    }
+
+    fn message_hook(
+        &mut self,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        window: &mut WindowHandle<'_>,
+    ) -> Option<isize> {
+        if crate_handles_lyrics_message(message) {
+            return None;
+        }
+        let hwnd = HWND(window.hwnd() as *mut _);
+        Some(unsafe { legacy_window_proc(hwnd, message, WPARAM(wparam), LPARAM(lparam)) }.0)
+    }
+
+    fn started(&mut self, window: &mut WindowHandle<'_>) {
+        let raw = window.hwnd();
+        let hwnd = HWND(raw as *mut _);
+        self.hwnd = Some(hwnd);
+        if let Some((x, y)) = self.placement {
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    x,
+                    y,
+                    self.width,
+                    self.height,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+        } else {
+            let mut rect = RECT::default();
+            let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    rect.left,
+                    rect.top,
+                    self.width,
+                    self.height,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+        }
+        let child = match LyricsChild::new(hwnd) {
+            Ok(child) => child,
+            Err(err) => {
+                warn!(?err, "standalone lyrics child unavailable");
+                window.quit(1);
+                return;
+            }
+        };
+        let screen = match Screen::new() {
+            Ok(screen) => screen,
+            Err(err) => {
+                warn!(?err, "standalone lyrics screen unavailable");
+                window.quit(1);
+                return;
+            }
+        };
+        let mut saved = RECT::default();
+        let _ = unsafe { GetWindowRect(hwnd, &mut saved) };
+        let state = Box::new(WindowState {
+            main: self.main,
+            child: child.hwnd(),
+            windowed: self.windowed,
+            maximized: self.windowed && self.maximized,
+            saved,
+            screen,
+        });
+        WINDOW_HWND.store(raw, Ordering::Relaxed);
+        WINDOW_STATE.store(Box::into_raw(state) as isize, Ordering::Relaxed);
+        if !self.windowed {
+            enter_fullscreen(hwnd);
+            if let Some(state) = window_state_mut(hwnd) {
+                state.maximized = self.maximized;
+            }
+        }
+        self.created.set(Some((raw, child.hwnd().0 as isize)));
+    }
+
+    fn resize(
+        &mut self,
+        _size: bamboo_native_ui::Size,
+        _dpi: f32,
+        window: &mut WindowHandle<'_>,
+    ) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        if let Some(state) = window_state_mut(hwnd) {
+            state.screen.resize(hwnd, state.child);
+            notify_main(hwnd);
+        }
+    }
+
+    fn dpi_changed(&mut self, _dpi: f32, window: &mut WindowHandle<'_>) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        notify_main(hwnd);
+    }
+
+    fn close_requested(
+        &mut self,
+        _reason: bamboo_native_ui::CloseReason,
+        window: &mut WindowHandle<'_>,
+    ) -> bool {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+        if let Some(state) = window_state(hwnd) {
+            unsafe {
+                let _ =
+                    PostMessageW(Some(state.main), WM_APP_LYRICS_CLOSED, WPARAM(0), LPARAM(0));
+            }
+        }
+        false
+    }
+
+    fn destroy(&mut self) {
+        let Some(hwnd) = self.hwnd.take() else {
+            return;
+        };
+        let key = hwnd.0 as isize;
+        if WINDOW_HWND.load(Ordering::Relaxed) == key {
+            WINDOW_HWND.store(0, Ordering::Relaxed);
+            let pointer = WINDOW_STATE.swap(0, Ordering::Relaxed) as *mut WindowState;
+            if !pointer.is_null() {
+                unsafe { drop(Box::from_raw(pointer)) };
+            }
+        }
+    }
+}
+
 impl Drop for LyricsWindow {
     fn drop(&mut self) {
         // Owned by the player window; destroying it also destroys the child.
@@ -274,13 +459,22 @@ impl Drop for LyricsWindow {
     }
 }
 
+static WINDOW_HWND: AtomicIsize = AtomicIsize::new(0);
+static WINDOW_STATE: AtomicIsize = AtomicIsize::new(0);
+
 fn window_state(hwnd: HWND) -> Option<&'static WindowState> {
-    let pointer = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+    if hwnd.0 as isize != WINDOW_HWND.load(Ordering::Relaxed) {
+        return None;
+    }
+    let pointer = WINDOW_STATE.load(Ordering::Relaxed) as *const WindowState;
     unsafe { pointer.as_ref() }
 }
 
 fn window_state_mut(hwnd: HWND) -> Option<&'static mut WindowState> {
-    let pointer = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WindowState;
+    if hwnd.0 as isize != WINDOW_HWND.load(Ordering::Relaxed) {
+        return None;
+    }
+    let pointer = WINDOW_STATE.load(Ordering::Relaxed) as *mut WindowState;
     unsafe { pointer.as_mut() }
 }
 
@@ -445,7 +639,7 @@ fn track_mouse_leave(hwnd: HWND) {
     let _ = unsafe { TrackMouseEvent(&mut event) };
 }
 
-unsafe extern "system" fn window_proc(
+unsafe extern "system" fn legacy_window_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
@@ -650,26 +844,6 @@ unsafe extern "system" fn window_proc(
                 }
             }
             LRESULT(0)
-        }
-        WM_CLOSE => {
-            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-            if let Some(state) = window_state(hwnd) {
-                unsafe {
-                    let _ =
-                        PostMessageW(Some(state.main), WM_APP_LYRICS_CLOSED, WPARAM(0), LPARAM(0));
-                }
-            }
-            LRESULT(0)
-        }
-        WM_NCDESTROY => {
-            let pointer = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WindowState;
-            if !pointer.is_null() {
-                unsafe {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                    drop(Box::from_raw(pointer));
-                }
-            }
-            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }

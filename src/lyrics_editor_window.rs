@@ -9,33 +9,29 @@
 //! `LyricsEditor`, `save` writes the edited text and posts the path back to the
 //! main window, which reloads it through the normal `Command` path.
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use bamboo_native_ui::backend::Renderer;
+use bamboo_native_ui::{Host, PaintCtx, WindowBuilder, WindowHandle};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FillRect, SetBkColor,
-    SetTextColor, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY,
-    HBRUSH, HDC, HFONT, HGDIOBJ, PAINTSTRUCT,
+    CreateFontW, CreateSolidBrush, DeleteObject, FillRect, SetBkColor, SetTextColor, FONT_CHARSET,
+    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HBRUSH, HDC, HFONT, HGDIOBJ,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::SetWindowTheme;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-    GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GWLP_WNDPROC, IDC_ARROW, IDYES, LoadCursorW,
-    LoadIconW, MB_ICONQUESTION, MB_OK, MB_YESNO, MessageBoxW, MoveWindow, PostMessageW,
-    RegisterClassW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, CW_USEDEFAULT,
-    GWLP_USERDATA, MINMAXINFO, SW_SHOW, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_NCDESTROY, WM_PAINT,
-    WM_SETFONT, WM_SIZE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE, WS_VSCROLL, WNDPROC,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetParent,
+    GetWindowTextLengthW, GetWindowTextW, GWLP_WNDPROC, IDYES, MB_ICONQUESTION,
+    MB_OK, MB_YESNO, MessageBoxW, MoveWindow, PostMessageW, SetWindowLongPtrW, SetWindowTextW,
+    ShowWindow, SW_SHOW, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_KEYDOWN,
+    WM_SETFONT, WS_CHILD, WS_VISIBLE, WS_VSCROLL, WNDPROC,
 };
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{PCWSTR, w};
 
 use crate::app::App;
 use crate::core::lyrics::editor::LyricsEditor;
@@ -46,7 +42,6 @@ pub const WM_APP_EDITOR_CLOSED: u32 = WM_APP + 9;
 /// reloads; 0 means the write failed.
 pub const WM_APP_EDITOR_SAVED: u32 = WM_APP + 10;
 
-const CLASS_NAME: PCWSTR = w!("BambooLyricsEditor");
 const ID_EDIT: usize = 1201;
 const ID_SAVE: usize = 1202;
 const ID_CANCEL: usize = 1203;
@@ -83,167 +78,309 @@ pub struct LyricsEditorWindow {
     hwnd: HWND,
 }
 
+pub(crate) struct EditorData {
+    pub title: String,
+    pub text: String,
+    pub save_path: Option<PathBuf>,
+}
+
+pub(crate) fn data(app: &App) -> EditorData {
+    let snapshot = app.core.snapshot();
+    let track = snapshot.current;
+    let track_key = track.map(|track| track.dedupe_key()).unwrap_or_default();
+    let label = track
+        .map(|track| track.display_title())
+        .unwrap_or_else(|| crate::i18n::tr("无标题").to_string());
+    let audio_path = track.and_then(|track| track.source.path().map(|path| path.to_path_buf()));
+    let editor = LyricsEditor::from_lyrics(snapshot.lyrics, track_key, label, audio_path);
+    let text = editor.to_lrc();
+    let save_path = editor.default_save_path();
+    let title = if track.is_some() {
+        format!("歌词编辑器 · {}", editor.track_label)
+    } else {
+        "歌词编辑器".to_string()
+    };
+    EditorData {
+        title,
+        text,
+        save_path,
+    }
+}
+
 impl LyricsEditorWindow {
-    /// Create the editor from the current track/lyrics snapshot.
-    pub fn new(main: HWND, app: &App) -> Result<Self> {
-        let snapshot = app.core.snapshot();
-        let track = snapshot.current;
-        let track_key = track.map(|track| track.dedupe_key()).unwrap_or_default();
-        let label = track
-            .map(|track| track.display_title())
-            .unwrap_or_else(|| crate::i18n::tr("无标题").to_string());
-        let audio_path = track.and_then(|track| track.source.path().map(|path| path.to_path_buf()));
-        let editor = LyricsEditor::from_lyrics(snapshot.lyrics, track_key, label, audio_path);
-        let text = editor.to_lrc();
-        let save_path = editor.default_save_path();
-        let title = if track.is_some() {
-            format!("歌词编辑器 · {}", editor.track_label)
-        } else {
-            "歌词编辑器".to_string()
+    pub(crate) fn adopt(hwnd: HWND) -> Self {
+        Self { hwnd }
+    }
+}
+
+pub(crate) fn window_builder(
+    main: HWND,
+    data: EditorData,
+    created: Rc<Cell<Option<isize>>>,
+) -> WindowBuilder {
+    let title = data.title.clone();
+    let host = EditorHost {
+        main,
+        data: Some(data),
+        created,
+        hwnd: None,
+    };
+    WindowBuilder::new(host)
+        .title(title)
+        .size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        .min_size(MIN_WIDTH, MIN_HEIGHT)
+        .icon_resource(1)
+        .owner(main.0 as isize)
+        .resizable(true)
+        .maximizable(true)
+        .minimizable(true)
+        .renderer(Renderer::Gdi)
+        .start_visible(false)
+        .system_drop_target(false)
+}
+
+struct EditorHost {
+    main: HWND,
+    data: Option<EditorData>,
+    created: Rc<Cell<Option<isize>>>,
+    hwnd: Option<HWND>,
+}
+
+fn crate_handles_editor_message(message: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_ACTIVATE, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+        WM_GETMINMAXINFO, WM_KILLFOCUS, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS,
+        WM_SETCURSOR, WM_SHOWWINDOW, WM_SIZE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED,
+    };
+    matches!(
+        message,
+        WM_NCCREATE
+            | WM_NCDESTROY
+            | WM_CREATE
+            | WM_PAINT
+            | WM_ERASEBKGND
+            | WM_SIZE
+            | WM_DPICHANGED
+            | WM_SHOWWINDOW
+            | WM_ACTIVATE
+            | WM_WINDOWPOSCHANGED
+            | WM_MOVE
+            | WM_GETMINMAXINFO
+            | WM_CLOSE
+            | WM_DESTROY
+            | WM_SYSCOMMAND
+            | WM_SETFOCUS
+            | WM_KILLFOCUS
+            | WM_SETCURSOR
+    )
+}
+
+impl Host for EditorHost {
+    fn paint(&mut self, ctx: &mut PaintCtx<'_>) {
+        let Some(hwnd) = self.hwnd else {
+            return;
         };
-
-        unsafe {
-            let instance = GetModuleHandleW(None)?;
-            let icon = LoadIconW(Some(HINSTANCE(instance.0)), PCWSTR(1 as *const u16))
-                .unwrap_or_default();
-            let class = WNDCLASSW {
-                hInstance: HINSTANCE(instance.0),
-                hIcon: icon,
-                hCursor: LoadCursorW(None, IDC_ARROW)?,
-                hbrBackground: HBRUSH(std::ptr::null_mut()),
-                lpszClassName: CLASS_NAME,
-                lpfnWndProc: Some(window_proc),
-                ..Default::default()
+        let Some(raw_dc) = ctx.canvas.raw_gdi_dc() else {
+            return;
+        };
+        if let Some(state) = state(hwnd) {
+            let scale = ctx.scale();
+            let rect = RECT {
+                left: 0,
+                top: 0,
+                right: (ctx.size.width * scale).ceil() as i32,
+                bottom: (ctx.size.height * scale).ceil() as i32,
             };
-            let _ = RegisterClassW(&class);
+            unsafe {
+                FillRect(HDC(raw_dc as *mut _), &rect, state.brush);
+            }
+        }
+    }
 
-            let dpi = GetDpiForWindow(main) as f32;
-            let dpi = if dpi > 0.0 { dpi } else { 96.0 };
-            let scale = dpi / 96.0;
-            let width = (DEFAULT_WIDTH * scale) as i32;
-            let height = (DEFAULT_HEIGHT * scale) as i32;
-            let (x, y) = centered_on(main, width, height);
-            let wide_title: Vec<u16> = title.encode_utf16().chain([0]).collect();
-            let hwnd = CreateWindowExW(
-                Default::default(),
-                CLASS_NAME,
-                PCWSTR(wide_title.as_ptr()),
-                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                x,
-                y,
-                width,
-                height,
-                Some(main),
-                None,
-                Some(HINSTANCE(instance.0)),
-                None,
-            )?;
+    fn message_hook(
+        &mut self,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        window: &mut WindowHandle<'_>,
+    ) -> Option<isize> {
+        if crate_handles_editor_message(message) {
+            return None;
+        }
+        let hwnd = HWND(window.hwnd() as *mut _);
+        Some(unsafe { legacy_window_proc(hwnd, message, WPARAM(wparam), LPARAM(lparam)) }.0)
+    }
 
-            let font = create_font(dpi);
-            let edit = CreateWindowExW(
-                Default::default(),
-                w!("EDIT"),
-                PCWSTR::null(),
-                WS_CHILD
-                    | WS_VISIBLE
-                    | WS_VSCROLL
-                    | WINDOW_STYLE(0x0004)  // ES_MULTILINE
-                    | WINDOW_STYLE(0x0040)  // ES_AUTOVSCROLL
-                    | WINDOW_STYLE(0x1000), // ES_WANTRETURN
-                0,
-                0,
-                10,
-                10,
-                Some(hwnd),
-                Some(windows::Win32::UI::WindowsAndMessaging::HMENU(
-                    ID_EDIT as *mut _,
-                )),
-                Some(HINSTANCE(instance.0)),
-                None,
-            )?;
-            let save_button = CreateWindowExW(
-                Default::default(),
-                w!("BUTTON"),
-                w!("保存"),
-                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x0001_0000),
-                0,
-                0,
-                10,
-                10,
-                Some(hwnd),
-                Some(windows::Win32::UI::WindowsAndMessaging::HMENU(
-                    ID_SAVE as *mut _,
-                )),
-                Some(HINSTANCE(instance.0)),
-                None,
-            )?;
-            // BS_PUSHBUTTON is zero; WS_TABSTOP (0x10000) keeps keyboard use.
-            let cancel_button = CreateWindowExW(
-                Default::default(),
-                w!("BUTTON"),
-                w!("取消"),
-                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x0001_0000),
-                0,
-                0,
-                10,
-                10,
-                Some(hwnd),
-                Some(windows::Win32::UI::WindowsAndMessaging::HMENU(
-                    ID_CANCEL as *mut _,
-                )),
-                Some(HINSTANCE(instance.0)),
-                None,
-            )?;
-
+    fn started(&mut self, window: &mut WindowHandle<'_>) {
+        let raw = window.hwnd();
+        let hwnd = HWND(raw as *mut _);
+        self.hwnd = Some(hwnd);
+        let Some(data) = self.data.take() else {
+            return;
+        };
+        let dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
+        let dpi = if dpi > 0.0 { dpi } else { 96.0 };
+        let scale = dpi / 96.0;
+        let font = create_font(dpi);
+        let result = (|| -> windows::core::Result<()> {
+            let edit = unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    w!("EDIT"),
+                    PCWSTR::null(),
+                    WS_CHILD
+                        | WS_VISIBLE
+                        | WS_VSCROLL
+                        | WINDOW_STYLE(0x0004)
+                        | WINDOW_STYLE(0x0040)
+                        | WINDOW_STYLE(0x1000),
+                    0,
+                    0,
+                    10,
+                    10,
+                    Some(hwnd),
+                    Some(windows::Win32::UI::WindowsAndMessaging::HMENU(
+                        ID_EDIT as *mut _,
+                    )),
+                    None,
+                    None,
+                )?
+            };
+            let save_button = unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    w!("BUTTON"),
+                    w!("保存"),
+                    WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x0001_0000),
+                    0,
+                    0,
+                    10,
+                    10,
+                    Some(hwnd),
+                    Some(windows::Win32::UI::WindowsAndMessaging::HMENU(
+                        ID_SAVE as *mut _,
+                    )),
+                    None,
+                    None,
+                )?
+            };
+            let cancel_button = unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    w!("BUTTON"),
+                    w!("取消"),
+                    WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x0001_0000),
+                    0,
+                    0,
+                    10,
+                    10,
+                    Some(hwnd),
+                    Some(windows::Win32::UI::WindowsAndMessaging::HMENU(
+                        ID_CANCEL as *mut _,
+                    )),
+                    None,
+                    None,
+                )?
+            };
             for control in [edit, save_button, cancel_button] {
+                unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                        control,
+                        WM_SETFONT,
+                        Some(WPARAM(font.0 as usize)),
+                        Some(LPARAM(1)),
+                    );
+                }
+            }
+            unsafe {
                 windows::Win32::UI::WindowsAndMessaging::SendMessageW(
-                    control,
-                    WM_SETFONT,
-                    Some(WPARAM(font.0 as usize)),
-                    Some(LPARAM(1)),
+                    edit,
+                    0x00C5,
+                    Some(WPARAM(2 * 1024 * 1024)),
+                    Some(LPARAM(0)),
                 );
             }
-            // 2 MB is far beyond any real LRC document.
-            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
-                edit,
-                0x00C5, // EM_SETLIMITTEXT
-                Some(WPARAM(2 * 1024 * 1024)),
-                Some(LPARAM(0)),
-            );
             let margin = (8.0 * scale) as u32;
             let packed = margin | (margin << 16);
-            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
-                edit,
-                0x00D3, // EM_SETMARGINS
-                Some(WPARAM(3)),
-                Some(LPARAM(packed as isize)),
-            );
-            let _ = SetWindowTheme(
-                edit,
-                w!("DarkMode_Explorer"),
-                windows::core::PCWSTR::null(),
-            );
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                    edit,
+                    0x00D3,
+                    Some(WPARAM(3)),
+                    Some(LPARAM(packed as isize)),
+                );
+            }
+            let _ = unsafe {
+                SetWindowTheme(edit, w!("DarkMode_Explorer"), windows::core::PCWSTR::null())
+            };
             let original =
-                SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize);
+                unsafe { SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize) };
             EDIT_ORIG.store(original, Ordering::Relaxed);
-            set_edit_text(edit, &text);
-
+            set_edit_text(edit, &data.text);
             let state = Box::new(EditorState {
-                main,
+                main: self.main,
                 edit,
                 save_button,
                 cancel_button,
                 font,
-                brush: CreateSolidBrush(C_EDIT_BG),
-                save_path,
-                initial: text,
+                brush: unsafe { CreateSolidBrush(C_EDIT_BG) },
+                save_path: data.save_path,
+                initial: data.text,
                 dirty: false,
             });
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+            EDITOR_HWND.store(raw, Ordering::Relaxed);
+            EDITOR_STATE.store(Box::into_raw(state) as isize, Ordering::Relaxed);
             layout(hwnd);
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = SetFocus(Some(edit));
-            Ok(Self { hwnd })
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = SetFocus(Some(edit));
+            }
+            self.created.set(Some(raw));
+            Ok(())
+        })();
+        if let Err(err) = result {
+            tracing::warn!(?err, "lyrics editor window unavailable");
+            window.quit(1);
+        }
+    }
+
+    fn resize(
+        &mut self,
+        _size: bamboo_native_ui::Size,
+        _dpi: f32,
+        window: &mut WindowHandle<'_>,
+    ) {
+        layout(HWND(window.hwnd() as *mut _));
+    }
+
+    fn dpi_changed(&mut self, _dpi: f32, window: &mut WindowHandle<'_>) {
+        layout(HWND(window.hwnd() as *mut _));
+    }
+
+    fn close_requested(
+        &mut self,
+        _reason: bamboo_native_ui::CloseReason,
+        window: &mut WindowHandle<'_>,
+    ) -> bool {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        unsafe { close_allowed(hwnd) }
+    }
+
+    fn destroy(&mut self) {
+        let Some(hwnd) = self.hwnd.take() else {
+            return;
+        };
+        let key = hwnd.0 as isize;
+        if EDITOR_HWND.load(Ordering::Relaxed) == key {
+            EDITOR_HWND.store(0, Ordering::Relaxed);
+            let pointer = EDITOR_STATE.swap(0, Ordering::Relaxed) as *mut EditorState;
+            if !pointer.is_null() {
+                let state = unsafe { Box::from_raw(pointer) };
+                unsafe {
+                    let _ = DeleteObject(HGDIOBJ(state.font.0));
+                    let _ = DeleteObject(HGDIOBJ(state.brush.0));
+                }
+            }
         }
     }
 }
@@ -279,25 +416,22 @@ fn create_font(dpi: f32) -> HFONT {
     }
 }
 
-fn centered_on(owner: HWND, width: i32, height: i32) -> (i32, i32) {
-    let mut rect = RECT::default();
-    if unsafe { GetWindowRect(owner, &mut rect) }.is_ok() {
-        (
-            rect.left + ((rect.right - rect.left) - width) / 2,
-            rect.top + ((rect.bottom - rect.top) - height) / 2,
-        )
-    } else {
-        (CW_USEDEFAULT, CW_USEDEFAULT)
-    }
-}
+static EDITOR_HWND: AtomicIsize = AtomicIsize::new(0);
+static EDITOR_STATE: AtomicIsize = AtomicIsize::new(0);
 
 fn state(hwnd: HWND) -> Option<&'static EditorState> {
-    let pointer = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const EditorState;
+    if hwnd.0 as isize != EDITOR_HWND.load(Ordering::Relaxed) {
+        return None;
+    }
+    let pointer = EDITOR_STATE.load(Ordering::Relaxed) as *const EditorState;
     unsafe { pointer.as_ref() }
 }
 
 fn state_mut(hwnd: HWND) -> Option<&'static mut EditorState> {
-    let pointer = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut EditorState;
+    if hwnd.0 as isize != EDITOR_HWND.load(Ordering::Relaxed) {
+        return None;
+    }
+    let pointer = EDITOR_STATE.load(Ordering::Relaxed) as *mut EditorState;
     unsafe { pointer.as_mut() }
 }
 
@@ -413,7 +547,8 @@ unsafe fn save(hwnd: HWND) -> bool {
     true
 }
 
-unsafe fn close_editor(hwnd: HWND) {
+/// Ask about unsaved edits; true when the window may close.
+unsafe fn close_allowed(hwnd: HWND) -> bool {
     if let Some(state) = state(hwnd)
         && state.dirty
     {
@@ -431,17 +566,20 @@ unsafe fn close_editor(hwnd: HWND) {
             )
         };
         if answer != IDYES {
-            return;
+            return false;
         }
     }
-    let main = state(hwnd).map(|state| state.main);
-    if let Some(main) = main {
-        unsafe {
-            let _ =
-                PostMessageW(Some(main), WM_APP_EDITOR_CLOSED, WPARAM(0), LPARAM(0));
-        }
+    if let Some(state) = state(hwnd) {
+        let main = state.main;
+        let _ = unsafe {
+            PostMessageW(Some(main), WM_APP_EDITOR_CLOSED, WPARAM(0), LPARAM(0))
+        };
     }
-    let _ = unsafe { DestroyWindow(hwnd) };
+    true
+}
+
+unsafe fn request_close(hwnd: HWND) {
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
 }
 
 unsafe extern "system" fn edit_proc(
@@ -476,50 +614,13 @@ unsafe extern "system" fn edit_proc(
     unsafe { CallWindowProcW(procedure, hwnd, message, wparam, lparam) }
 }
 
-unsafe extern "system" fn window_proc(
+unsafe extern "system" fn legacy_window_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-            if let Some(state) = state(hwnd) {
-                let mut rect = RECT::default();
-                let _ = unsafe { GetClientRect(hwnd, &mut rect) };
-                unsafe {
-                    FillRect(hdc, &rect, state.brush);
-                }
-            }
-            let _ = unsafe { EndPaint(hwnd, &ps) };
-            LRESULT(0)
-        }
-        WM_ERASEBKGND => {
-            if let Some(state) = state(hwnd) {
-                let mut rect = RECT::default();
-                let _ = unsafe { GetClientRect(hwnd, &mut rect) };
-                unsafe {
-                    FillRect(HDC(wparam.0 as *mut _), &rect, state.brush);
-                }
-            }
-            LRESULT(1)
-        }
-        WM_SIZE => {
-            layout(hwnd);
-            LRESULT(0)
-        }
-        WM_GETMINMAXINFO => {
-            if lparam.0 != 0 {
-                let dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
-                let scale = if dpi > 0.0 { dpi / 96.0 } else { 1.0 };
-                let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-                info.ptMinTrackSize.x = (MIN_WIDTH * scale).round() as i32;
-                info.ptMinTrackSize.y = (MIN_HEIGHT * scale).round() as i32;
-            }
-            LRESULT(0)
-        }
         WM_CTLCOLOREDIT => {
             if let Some(state) = state(hwnd) {
                 let hdc = HDC(wparam.0 as *mut _);
@@ -537,12 +638,12 @@ unsafe extern "system" fn window_proc(
             match id {
                 ID_SAVE => {
                     if unsafe { save(hwnd) } {
-                        unsafe { close_editor(hwnd) };
+                        unsafe { request_close(hwnd) };
                     }
                     return LRESULT(0);
                 }
                 ID_CANCEL => {
-                    unsafe { close_editor(hwnd) };
+                    unsafe { request_close(hwnd) };
                     return LRESULT(0);
                 }
                 ID_EDIT if notification == 0x0300 => {
@@ -561,28 +662,12 @@ unsafe extern "system" fn window_proc(
             let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
             if ctrl && key == b'S' as u16 {
                 if unsafe { save(hwnd) } {
-                    unsafe { close_editor(hwnd) };
+                    unsafe { request_close(hwnd) };
                 }
             } else if key == VK_ESCAPE.0 {
-                unsafe { close_editor(hwnd) };
+                unsafe { request_close(hwnd) };
             }
             LRESULT(0)
-        }
-        WM_CLOSE => {
-            unsafe { close_editor(hwnd) };
-            LRESULT(0)
-        }
-        WM_NCDESTROY => {
-            let pointer = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut EditorState;
-            if !pointer.is_null() {
-                let state = unsafe { Box::from_raw(pointer) };
-                unsafe {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                    let _ = DeleteObject(HGDIOBJ(state.font.0));
-                    let _ = DeleteObject(HGDIOBJ(state.brush.0));
-                }
-            }
-            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }

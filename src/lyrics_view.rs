@@ -1373,6 +1373,10 @@ pub struct LyricsChild {
 }
 
 impl LyricsChild {
+    pub fn adopt(hwnd: HWND) -> Self {
+        Self { hwnd }
+    }
+
     pub fn new(parent: HWND) -> Result<Self> {
         unsafe {
             let instance = GetModuleHandleW(None)?;

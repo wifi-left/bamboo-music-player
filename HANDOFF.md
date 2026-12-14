@@ -19,7 +19,10 @@
   接管主窗口与消息循环，旧窗口过程经 `message_hook` 托管，旧绘制经
   `raw_gdi_dc` + `Painter::paint_into` 直接画进 crate 后缓冲）与票据 06
   （几何使用 crate `Rect`，292 处 `inflate` 改双参；调色板由 crate
-  `Palette` 派生后投影为 `COLORREF`，删除重复颜色运算）。
+  `Palette` 派生后投影为 `COLORREF`，删除重复颜色运算）与票据 03
+  （同一 UI 线程 `EventLoop` 托管多窗口；独立歌词窗口与歌词编辑窗口改由
+  `WindowBuilder`/`Host` 创建并保留旧逻辑桥接；播放设置浮层与歌词子窗体
+  仍是主窗口的原生子窗体）。
   - 基线（2026-12-14，加依赖前）：`cargo build` 0 warning；`cargo test`
     273 passed / 0 failed / 6 ignored；`--self-test` painted=true, frames=3；
     `--bench 3` ticks=124 frames=124 avg_paint=616us private=18.1MB ws=40.9MB。

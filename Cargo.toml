@@ -14,6 +14,7 @@ path = "src/main.rs"
 aes = "0.8.4"
 anyhow = "1.0.104"
 base64 = "0.22"
+bamboo-native-ui = { path = "native-ui/crates/native-ui" }
 biquad = "0.6.0"
 blake3 = "1.8.7"
 chardetng = "1.0.0"

@@ -48,9 +48,9 @@ use std::time::{Duration, Instant};
 use bamboo_native_ui::backend::Renderer;
 use bamboo_native_ui::{
     Color, ColorWindow, Dialog, DialogId, DialogResult, EventLoop, FileDialog, FontChoice,
-    FontDialog, Host, Hotkey as UiHotkey, HotkeyModifiers, MessageAnswer, MessageButtons,
-    MessageDialog, MessageIcon, PaintCtx, Rgba,
-    WindowBuilder, WindowHandle,
+    FontDialog, Host, Hotkey as UiHotkey, HotkeyModifiers, Menu, MessageAnswer, MessageButtons,
+    MessageDialog, MessageIcon, PaintCtx, Rgba, TrayEvent as CrateTrayEvent, TrayIcon,
+    TrayAction as CrateTrayAction, WindowBuilder, WindowHandle,
 };
 use crossbeam_channel::Receiver;
 use tracing::{info, warn};
@@ -408,6 +408,8 @@ struct State {
     lyrics_editor: Option<LyricsEditorWindow>,
     panel: PlayerPanel,
     tray: Option<Tray>,
+    /// Last tray icon model handed to the crate host.
+    tray_icon: Option<TrayIcon>,
     /// Native overlays; `None` while closed.
     desktop_overlay: Option<DesktopHost>,
     mini_overlay: Option<MiniHost>,
@@ -906,6 +908,7 @@ impl Host for MainHost {
             flush_window_requests(window);
             flush_dialog_requests(window);
             flush_hotkey_ops(window);
+            flush_tray_update(window);
             return Some(result);
         }
         if crate_handles_main_message(message) {
@@ -922,6 +925,7 @@ impl Host for MainHost {
         flush_window_requests(window);
         flush_dialog_requests(window);
         flush_hotkey_ops(window);
+        flush_tray_update(window);
         Some(result)
     }
 
@@ -1006,6 +1010,7 @@ impl Host for MainHost {
                 flush_window_requests(window);
                 flush_dialog_requests(window);
                 flush_hotkey_ops(window);
+                flush_tray_update(window);
             }
             Err(err) => {
                 self.outcome.borrow_mut().error = Some(err.to_string());
@@ -1071,6 +1076,42 @@ impl Host for MainHost {
         }
     }
 
+    fn tray_event(&mut self, event: CrateTrayEvent, window: &mut WindowHandle<'_>) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        let hwnd_key = window.hwnd();
+        let action = match event {
+            CrateTrayEvent::Action { action, .. } => match action {
+                CrateTrayAction::Click | CrateTrayAction::KeySelect => {
+                    Some(TrayAction::ToggleWindow)
+                }
+                _ => None,
+            },
+            CrateTrayEvent::Command { command, .. } => {
+                crate::core::platform::tray::action_for_command(command)
+            }
+        };
+        let Some(action) = action else {
+            return;
+        };
+        let quit = matches!(action, TrayAction::Quit);
+        if quit {
+            if let Some(state) = unsafe { state_mut(hwnd) }
+                && let Some(tray) = state.tray.as_ref()
+            {
+                tray.request_quit();
+            }
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
+        if let Some(state) = unsafe { state_mut(hwnd) }
+            && let Some(tray) = state.tray.as_mut()
+        {
+            tray.push_action(action);
+        }
+        if !quit {
+            let _ = unsafe { PostMessageW(Some(HWND(hwnd_key as *mut _)), WM_APP_WAKE, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
     fn dialog_finished(
         &mut self,
         id: DialogId,
@@ -1089,6 +1130,7 @@ impl Host for MainHost {
         }
         flush_dialog_requests(window);
         flush_hotkey_ops(window);
+        flush_tray_update(window);
     }
 
     fn destroying(&mut self, window: &mut WindowHandle<'_>) {
@@ -1507,6 +1549,7 @@ fn start_main(hwnd: HWND, mode: Mode) -> windows::core::Result<()> {
             lyrics_editor: None,
             panel: PlayerPanel::new(hwnd)?,
             tray,
+            tray_icon: None,
             desktop_overlay: None,
             mini_overlay: None,
             wake,
@@ -2319,6 +2362,123 @@ fn pick_font_dialog(
         };
         on_pick(family);
     });
+}
+
+thread_local! {
+    static TRAY_UPDATE: RefCell<Option<TrayIcon>> = const { RefCell::new(None) };
+}
+
+fn flush_tray_update(window: &mut WindowHandle<'_>) {
+    let icon = TRAY_UPDATE.with(|slot| slot.borrow_mut().take());
+    if let Some(icon) = icon {
+        window.set_tray_icon(Some(icon));
+    }
+}
+
+fn tray_icon_from_state(state: &State) -> Option<TrayIcon> {
+    let tray = state.tray.as_ref()?;
+    let lang = tray.lang;
+    let suffix = |combo: &str| {
+        if tray.shortcuts.enabled && !combo.trim().is_empty() {
+            format!("  ({combo})")
+        } else {
+            String::new()
+        }
+    };
+    let playing_label = if tray.playing {
+        format!(
+            "{} / {}",
+            crate::i18n::t(lang, "player.pause"),
+            crate::i18n::t(lang, "tray.play_pause")
+        )
+    } else {
+        format!(
+            "{} / {}",
+            crate::i18n::t(lang, "player.play"),
+            crate::i18n::t(lang, "tray.play_pause")
+        )
+    };
+    let repeat_label = match tray.repeat {
+        RepeatMode::Off => crate::i18n::t(lang, "common.off"),
+        RepeatMode::All => crate::i18n::t(lang, "player.repeat"),
+        RepeatMode::One => "1",
+    };
+    let mut volume = Menu::new();
+    for percent in [0u32, 25, 50, 75, 100] {
+        volume = volume.item(
+            crate::core::platform::tray::CMD_VOLUME_BASE + percent,
+            format!("{percent}%"),
+        );
+    }
+    let menu = Menu::new()
+        .item(
+            crate::core::platform::tray::CMD_SHOW,
+            format!(
+                "{}{}",
+                crate::i18n::t(lang, "tray.show"),
+                suffix(&tray.shortcuts.show_hide)
+            ),
+        )
+        .item(
+            crate::core::platform::tray::CMD_HIDE,
+            format!(
+                "{}{}",
+                crate::i18n::t(lang, "tray.hide"),
+                suffix(&tray.shortcuts.show_hide)
+            ),
+        )
+        .separator()
+        .item(
+            crate::core::platform::tray::CMD_PLAY,
+            format!("{playing_label}{}", suffix(&tray.shortcuts.play_pause)),
+        )
+        .item(
+            crate::core::platform::tray::CMD_PREV,
+            format!(
+                "{}{}",
+                crate::i18n::t(lang, "tray.prev"),
+                suffix(&tray.shortcuts.prev)
+            ),
+        )
+        .item(
+            crate::core::platform::tray::CMD_NEXT,
+            format!(
+                "{}{}",
+                crate::i18n::t(lang, "tray.next"),
+                suffix(&tray.shortcuts.next)
+            ),
+        )
+        .separator()
+        .checked_item(
+            crate::core::platform::tray::CMD_DESKTOP,
+            format!(
+                "{}{}",
+                crate::i18n::t(lang, "tray.desktop_lyrics"),
+                suffix(&tray.shortcuts.toggle_desktop_lyrics)
+            ),
+            tray.desktop_lyrics,
+        )
+        .checked_item(
+            crate::core::platform::tray::CMD_LOCK,
+            crate::i18n::t(lang, "tray.lock_lyrics"),
+            tray.locked,
+        )
+        .checked_item(
+            crate::core::platform::tray::CMD_SHUFFLE,
+            crate::i18n::t(lang, "tray.shuffle"),
+            tray.shuffle,
+        )
+        .item(
+            crate::core::platform::tray::CMD_REPEAT,
+            format!("{}: {repeat_label}", crate::i18n::t(lang, "tray.repeat")),
+        )
+        .submenu(crate::i18n::t(lang, "tray.volume"), volume)
+        .separator()
+        .item(
+            crate::core::platform::tray::CMD_QUIT,
+            crate::i18n::t(lang, "tray.exit"),
+        );
+    Some(TrayIcon::new(&tray.tooltip).menu(menu))
 }
 
 /// Global hotkey registrations are performed by the crate host from its own
@@ -4081,6 +4241,13 @@ fn sync_tray(state: &mut State) {
         None => "Bamboo Music Player".to_string(),
     };
     tray.set_tooltip(&tooltip);
+    let icon = tray_icon_from_state(state);
+    if let Some(icon) = icon
+        && state.tray_icon.as_ref() != Some(&icon)
+    {
+        state.tray_icon = Some(icon.clone());
+        TRAY_UPDATE.with(|slot| *slot.borrow_mut() = Some(icon));
+    }
 }
 
 unsafe fn sync_timer(hwnd: HWND) {
@@ -6995,7 +7162,7 @@ unsafe extern "system" fn legacy_window_proc(
             if let Some(state) = unsafe { state_mut(hwnd) } {
                 let actions = state
                     .tray
-                    .as_ref()
+                    .as_mut()
                     .map(|tray| tray.poll())
                     .unwrap_or_default();
                 let mut repaint = false;

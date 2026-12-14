@@ -29,6 +29,7 @@ use crate::core::config::{
 use crate::core::library::LibrarySort;
 use crate::core::model::{Page as CorePage, Track, TrackSource};
 use crate::layout::{self, Layout, Rect};
+use crate::pages::{PageButtonKind, PageMsg};
 use crate::ui::{ButtonState, DownloadAction, Input, Interaction, Target};
 
 /// Snapshot delta used by `App::tick` to pick the smallest repaint regions.
@@ -1036,7 +1037,6 @@ pub struct App {    pub dpi: f32,
     queue_export_requested: bool,
     queue_clear_requested: bool,
     /// Statistics page "重置统计" requested; the shell confirms it.
-    stats_reset_requested: bool,
     /// Settings import/export/reset; the shell opens the file dialog.
     settings_action: Option<SettingsAction>,
     /// UI scale changed: rebuild effective DPI, painter and native controls.
@@ -1197,7 +1197,6 @@ impl App {
             queue_import_requested: false,
             queue_export_requested: false,
             queue_clear_requested: false,
-            stats_reset_requested: false,
             settings_action: None,
             lyrics_window_requested: false,
             lyrics_window_open: false,
@@ -1714,13 +1713,6 @@ impl App {
     /// Sort / smart-kind / duplicate-mode chip. Smart and duplicate pages keep
     /// it in the header so it cannot cover the first row (and its repaint can
     /// no longer paint the row's duration over the button).
-    pub fn page_sort_rect(&self) -> Rect {
-        match self.page {
-            Page::Smart | Page::Duplicates => self.layout.header_sort,
-            _ => self.layout.sort,
-        }
-    }
-
     /// Rows that fit above the pager without scrolling.
     pub fn library_page_size(&self) -> usize {
         (self.layout.library_list.height() / self.row_height())
@@ -1878,6 +1870,28 @@ impl App {
             Some(Target::Row(index)) => Some(index),
             _ => None,
         }
+    }
+
+    /// Hovered row on the migrated simple pages (computed from the cursor
+    /// instead of the legacy `Interaction` hover target).
+    pub(crate) fn simple_hover_row(&self, x: f32, y: f32) -> Option<usize> {
+        if self.page == Page::Statistics {
+            return None;
+        }
+        if !matches!(
+            self.page,
+            Page::Search | Page::Discover | Page::Smart | Page::Duplicates | Page::Downloads
+        ) {
+            return None;
+        }
+        if self.online_wall_active() {
+            return self.wall_index_at(x, y);
+        }
+        if !self.list_area().contains(x, y) {
+            return None;
+        }
+        let row = self.row_at(y);
+        (row < self.row_count()).then_some(row)
     }
 
     /// Generic settings row under the cursor, if any.
@@ -5558,7 +5572,7 @@ impl App {
         self.ui.clear();
     }
 
-    fn wall_metrics(&self) -> (usize, f32, f32, f32) {
+    pub(crate) fn wall_metrics(&self) -> (usize, f32, f32, f32) {
         let area = self.list_area();
         let gap = 10.0;
         let columns = (((area.width() + gap) / 138.0).floor() as usize).clamp(2, 8);
@@ -5574,7 +5588,7 @@ impl App {
         self.row_count().div_ceil(columns.max(1))
     }
 
-    fn wall_card_rect(&self, index: usize) -> Rect {
+    pub(crate) fn wall_card_rect(&self, index: usize) -> Rect {
         let (columns, card_width, row_height, gap) = self.wall_metrics();
         let area = self.list_area();
         let row = index / columns.max(1);
@@ -5607,7 +5621,7 @@ impl App {
         (index < self.row_count()).then_some(index)
     }
 
-    pub fn wall_visible_range(&self) -> (usize, usize) {
+    pub(crate) fn wall_visible_range(&self) -> (usize, usize) {
         if !self.online_wall_active() {
             return (0, 0);
         }
@@ -6196,67 +6210,11 @@ impl App {
     }
 
     fn hit_target(&self, x: f32, y: f32) -> Option<Target> {
-        if self.page == Page::Statistics {
-            let stats = layout::statistics(&self.layout);
-            if stats.refresh.inflate(2.0, 2.0).contains(x, y) {
-                return Some(Target::StatsRefresh);
-            }
-            if stats.reset.inflate(2.0, 2.0).contains(x, y) {
-                return Some(Target::StatsReset);
-            }
-            if stats.recent.contains(x, y) {
-                let row = ((y - stats.recent.top - 4.0) / layout::STATS_ROW_HEIGHT).floor();
-                if row >= 0.0 {
-                    return Some(Target::StatsRecent(row as usize));
-                }
-            }
+        if self.is_migrated_simple_page() {
+            return None;
         }
-        if self.page == Page::Smart && self.page_sort_rect().inflate(2.0, 2.0).contains(x, y) {
-            return Some(Target::SmartKind);
-        }
-        if self.page == Page::Duplicates && self.page_sort_rect().inflate(2.0, 2.0).contains(x, y) {
-            return Some(Target::DuplicateMode);
-        }
-        if self.page == Page::Search {
-            if self.layout.online_kind.inflate(2.0, 2.0).contains(x, y) {
-                return Some(if self.online_is_detail() {
-                    Target::OnlineBack
-                } else {
-                    Target::OnlineKind
-                });
-            }
-            if self.layout.online_queue_all.inflate(2.0, 2.0).contains(x, y) {
-                return Some(Target::OnlineQueueAll);
-            }
-            if self.layout.online_random.inflate(2.0, 2.0).contains(x, y) {
-                return Some(Target::OnlineRandom);
-            }
-            if self.online_page() > 0
-                && self.layout.library_prev.inflate(2.0, 2.0).contains(x, y)
-            {
-                return Some(Target::OnlinePrev);
-            }
-            if self.online_has_more()
-                && self.layout.library_next.inflate(2.0, 2.0).contains(x, y)
-            {
-                return Some(Target::OnlineNext);
-            }
-            if self.online_is_detail()
-                && self.layout.online_wall.inflate(2.0, 2.0).contains(x, y)
-            {
-                return Some(Target::OnlineWall);
-            }
-        }
-        if self.page == Page::Discover
-            && self.layout.discover_refresh.inflate(2.0, 2.0).contains(x, y)
-        {
-            return Some(Target::DiscoverRefresh);
-        }
-        if matches!(
-            self.page,
-            Page::Queue | Page::Folders | Page::Smart | Page::Duplicates | Page::Search
-                | Page::Discover | Page::Downloads
-        ) && self.scrollbar_rect().contains(x, y)
+        if matches!(self.page, Page::Queue | Page::Folders)
+            && self.scrollbar_rect().contains(x, y)
         {
             return Some(Target::Scrollbar);
         }
@@ -6489,64 +6447,9 @@ impl App {
             }
         }
 
-        if self.page == Page::Downloads {
-            if self.layout.download_clean_part.inflate(2.0, 2.0).contains(x, y) {
-                return Some(Target::DownloadsCleanPart);
-            }
-            if self.layout.download_clear_finished.inflate(2.0, 2.0).contains(x, y) {
-                return Some(Target::DownloadsClearFinished);
-            }
-            if self.list_area().contains(x, y) {
-                let row = self.row_at(y);
-                let snapshot = self.core.snapshot();
-                if let Some(entry) = snapshot.downloads.get(row) {
-                    let active = entry.state.is_active();
-                    if self
-                        .download_action_rect(row, DownloadAction::Quality)
-                        .inflate(2.0, 2.0)
-                        .contains(x, y)
-                    {
-                        return Some(Target::DownloadAction(row, DownloadAction::Quality));
-                    }
-                    if active {
-                        if self
-                            .download_action_rect(row, DownloadAction::Cancel)
-                            .inflate(2.0, 2.0)
-                            .contains(x, y)
-                        {
-                            return Some(Target::DownloadAction(row, DownloadAction::Cancel));
-                        }
-                    } else {
-                        if entry.path.as_ref().is_some_and(|path| path.exists())
-                            && self
-                                .download_action_rect(row, DownloadAction::Open)
-                                .inflate(2.0, 2.0)
-                                .contains(x, y)
-                        {
-                            return Some(Target::DownloadAction(row, DownloadAction::Open));
-                        }
-                        if self
-                            .download_action_rect(row, DownloadAction::Retry)
-                            .inflate(2.0, 2.0)
-                            .contains(x, y)
-                        {
-                            return Some(Target::DownloadAction(row, DownloadAction::Retry));
-                        }
-                    }
-                    return Some(Target::Row(row));
-                }
-            }
-        }
-
-        if matches!(
-            self.page,
-            Page::Queue | Page::Library | Page::Folders | Page::Smart | Page::Duplicates
-                | Page::Search | Page::Discover
-        ) && self.list_area().contains(x, y)
+        if matches!(self.page, Page::Queue | Page::Library | Page::Folders)
+            && self.list_area().contains(x, y)
         {
-            if self.online_wall_active() {
-                return self.wall_index_at(x, y).map(Target::Row);
-            }
             let row = self.row_at(y);
             if row < self.row_count() {
                 return Some(Target::Row(row));
@@ -6674,23 +6577,6 @@ impl App {
             Target::LyricsBig => self.layout.lyric_buttons[2].inflate(2.0, 2.0),
             Target::LyricsEdit => self.layout.lyric_buttons[3].inflate(2.0, 2.0),
             Target::LyricsReload => self.layout.lyric_buttons[4].inflate(2.0, 2.0),
-            Target::SmartKind | Target::DuplicateMode => self.layout.header_sort.inflate(2.0, 2.0),
-            Target::OnlineKind | Target::OnlineBack => self.layout.online_kind.inflate(2.0, 2.0),
-            Target::OnlineQueueAll => self.layout.online_queue_all.inflate(2.0, 2.0),
-            Target::OnlineRandom => self.layout.online_random.inflate(2.0, 2.0),
-            Target::OnlinePrev => self.layout.library_prev.inflate(2.0, 2.0),
-            Target::OnlineNext => self.layout.library_next.inflate(2.0, 2.0),
-            Target::OnlineWall => self.layout.online_wall.inflate(2.0, 2.0),
-            Target::DiscoverRefresh => self.layout.discover_refresh.inflate(2.0, 2.0),
-            Target::DownloadAction(index, action) => {
-                self.download_action_rect(index, action).inflate(2.0, 2.0)
-            }
-            Target::DownloadsCleanPart => self.layout.download_clean_part.inflate(2.0, 2.0),
-            Target::DownloadsClearFinished => {
-                self.layout.download_clear_finished.inflate(2.0, 2.0)
-            }
-            Target::StatsRefresh => layout::statistics(&self.layout).refresh.inflate(2.0, 2.0),
-            Target::StatsReset => layout::statistics(&self.layout).reset.inflate(2.0, 2.0),
             Target::StatsRecent(index) => {
                 let stats = layout::statistics(&self.layout);
                 let top = stats.recent.top + 4.0 + index as f32 * layout::STATS_ROW_HEIGHT;
@@ -6804,6 +6690,236 @@ impl App {
         }
     }
 
+    pub(crate) fn is_migrated_simple_page(&self) -> bool {
+        matches!(
+            self.page,
+            Page::Search
+                | Page::Discover
+                | Page::Statistics
+                | Page::Smart
+                | Page::Duplicates
+                | Page::Downloads
+        )
+    }
+
+    /// Actions emitted by the migrated page widgets (ticket 09).
+    pub(crate) fn handle_page_message(&mut self, hwnd: HWND, msg: PageMsg) -> bool {
+        match msg {
+            PageMsg::Button(kind) => match kind {
+                PageButtonKind::SearchKind => {
+                    if self.online_is_detail() {
+                        self.core.handle(Command::OnlineBack);
+                    } else {
+                        let next = match self.core.snapshot().online.kind {
+                            crate::core::api::SearchKind::Song => {
+                                crate::core::api::SearchKind::Album
+                            }
+                            crate::core::api::SearchKind::Album => {
+                                crate::core::api::SearchKind::Song
+                            }
+                        };
+                        self.core.handle(Command::OnlineSetKind(next));
+                    }
+                    self.scroll = 0.0;
+                    self.ui.set_hover(None);
+                    self.invalidate_all(hwnd);
+                }
+                PageButtonKind::SearchQueueAll => {
+                    let query = self.core.snapshot().online.query.trim().to_string();
+                    if query.starts_with("http://") || query.starts_with("https://") {
+                        self.core.handle(Command::OpenUrl(query));
+                    } else if self.online_can_queue_all() {
+                        self.core.handle(Command::OnlineQueueAll);
+                    }
+                }
+                PageButtonKind::SearchRandom => {
+                    self.core.handle(Command::OnlineRandom);
+                    self.scroll = 0.0;
+                    self.ui.set_hover(None);
+                }
+                PageButtonKind::SearchPrev => {
+                    if self.online_page() > 0 {
+                        self.turn_online_page(hwnd, -1);
+                    }
+                }
+                PageButtonKind::SearchNext => {
+                    if self.online_has_more() {
+                        self.turn_online_page(hwnd, 1);
+                    }
+                }
+                PageButtonKind::SearchWall => {
+                    self.toggle_online_wall();
+                    self.invalidate_all(hwnd);
+                }
+                PageButtonKind::DiscoverRefresh => {
+                    self.core.handle(Command::DiscoverRefresh);
+                    self.scroll = 0.0;
+                    self.ui.set_hover(None);
+                }
+                PageButtonKind::StatsRefresh => {
+                    self.core.handle(Command::LibraryStats);
+                    self.invalidate_all(hwnd);
+                }
+                PageButtonKind::StatsReset => {
+                    let _ = unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            Some(hwnd),
+                            crate::WM_APP_STATS_RESET,
+                            windows::Win32::Foundation::WPARAM(0),
+                            windows::Win32::Foundation::LPARAM(0),
+                        )
+                    };
+                }
+                PageButtonKind::SmartKind => {
+                    let current = self.core.snapshot().library_smart_kind;
+                    let index = crate::core::library::SmartKind::ALL
+                        .iter()
+                        .position(|kind| *kind == current)
+                        .unwrap_or(0);
+                    let next = crate::core::library::SmartKind::ALL
+                        [(index + 1) % crate::core::library::SmartKind::ALL.len()];
+                    self.core.handle(Command::LibrarySmart(next));
+                    self.scroll = 0.0;
+                    self.ui.set_hover(None);
+                    self.invalidate_all(hwnd);
+                }
+                PageButtonKind::DuplicateMode => {
+                    let current = self.core.snapshot().library_duplicate_mode;
+                    let index = DEDUPE_ORDER
+                        .iter()
+                        .position(|mode| *mode == current)
+                        .unwrap_or(0);
+                    let next = DEDUPE_ORDER[(index + 1) % DEDUPE_ORDER.len()];
+                    self.core.handle(Command::LibraryDuplicates(next));
+                    self.scroll = 0.0;
+                    self.ui.set_hover(None);
+                    self.invalidate_all(hwnd);
+                }
+                PageButtonKind::DownloadsCleanPart => {
+                    self.core.handle(Command::CleanPartialDownloads);
+                }
+                PageButtonKind::DownloadsClearFinished => {
+                    self.core.handle(Command::ClearFinishedDownloads);
+                    self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+                    self.ui.set_hover(None);
+                }
+            },
+            PageMsg::ActivateRow(index) => match self.page {
+                Page::Statistics => {
+                    let has_row = self
+                        .core
+                        .snapshot()
+                        .statistics
+                        .is_some_and(|stats| index < stats.recently_played.len());
+                    if has_row {
+                        self.core.handle(Command::StatisticsPlay(index));
+                        self.invalidate_all(hwnd);
+                    }
+                }
+                Page::Search => {
+                    if index < self.row_count() {
+                        let old = self.core.snapshot().current_index;
+                        self.core.handle(Command::OnlinePlay(index));
+                        let new = self.core.snapshot().current_index;
+                        self.invalidate_track_change(hwnd, old, new);
+                    }
+                }
+                Page::Discover => {
+                    if index < self.row_count() {
+                        let old = self.core.snapshot().current_index;
+                        self.core.handle(Command::DiscoverPlay(index));
+                        let new = self.core.snapshot().current_index;
+                        self.invalidate_track_change(hwnd, old, new);
+                    }
+                }
+                Page::Smart => {
+                    if index < self.row_count() {
+                        let old = self.core.snapshot().current_index;
+                        self.core.handle(Command::LibraryPlaySmart(index));
+                        let new = self.core.snapshot().current_index;
+                        self.invalidate_track_change(hwnd, old, new);
+                    }
+                }
+                Page::Duplicates => {
+                    let header = self
+                        .core
+                        .snapshot()
+                        .library_duplicate_headers
+                        .get(index)
+                        .copied()
+                        .unwrap_or(false);
+                    if !header && index < self.row_count() {
+                        let old = self.core.snapshot().current_index;
+                        self.core.handle(Command::LibraryPlayDuplicate(index));
+                        let new = self.core.snapshot().current_index;
+                        self.invalidate_track_change(hwnd, old, new);
+                    }
+                }
+                _ => {}
+            },
+            PageMsg::WallActivate(index) => {
+                if index < self.row_count() {
+                    let old = self.core.snapshot().current_index;
+                    self.core.handle(Command::OnlinePlay(index));
+                    let new = self.core.snapshot().current_index;
+                    self.invalidate_track_change(hwnd, old, new);
+                }
+            }
+            PageMsg::DownloadAction(index, action) => {
+                let data = self.core.snapshot().downloads.get(index).map(|entry| {
+                    (entry.id, entry.state.is_active(), entry.path.clone())
+                });
+                let Some((id, active, path)) = data else {
+                    return true;
+                };
+                match action {
+                    DownloadAction::Quality => {
+                        if !active {
+                            self.core.handle(Command::CycleDownloadQuality(id));
+                        }
+                    }
+                    DownloadAction::Cancel => {
+                        if active {
+                            self.core.handle(Command::CancelDownload(id));
+                        }
+                    }
+                    DownloadAction::Open => {
+                        if !active
+                            && let Some(path) = path.as_ref()
+                            && path.exists()
+                        {
+                            reveal_path(path);
+                        }
+                    }
+                    DownloadAction::Retry => {
+                        if !active {
+                            self.core.handle(Command::RetryDownload(id));
+                        }
+                    }
+                }
+            }
+            PageMsg::ScrollRows(delta) => {
+                let rows = -(delta / 120.0) * 3.0;
+                let step = if self.online_wall_active() {
+                    let (_, _, row_height, _) = self.wall_metrics();
+                    row_height
+                } else {
+                    self.row_height()
+                };
+                let next = (self.scroll + rows * step).clamp(0.0, self.max_scroll());
+                if (next - self.scroll).abs() >= 0.5 {
+                    self.scroll = next;
+                    self.ui.set_hover(None);
+                    self.request_visible_covers();
+                }
+            }
+            PageMsg::ScrollToY(y) => {
+                self.scroll_to_y(hwnd, y);
+            }
+        }
+        true
+    }
+
     /// Navigate the folder browser from the address bar (Enter) or a row.
     /// Resets the scroll and repaints the folder toolbar/list in one go.
     pub fn folder_go(&mut self, hwnd: HWND, path: Option<std::path::PathBuf>) {
@@ -6821,92 +6937,6 @@ impl App {
         {
             self.input_focus_request = Some(input);
             return;
-        }
-
-        if self.page == Page::Discover
-            && self.layout.discover_refresh.inflate(2.0, 2.0).contains(x, y)
-        {
-            self.core.handle(Command::DiscoverRefresh);
-            self.scroll = 0.0;
-            self.invalidate_all(hwnd);
-            return;
-        }
-        if self.page == Page::Search
-            && self.online_is_detail()
-            && self.layout.online_wall.inflate(2.0, 2.0).contains(x, y)
-        {
-            self.toggle_online_wall();
-            self.invalidate_all(hwnd);
-            return;
-        }
-
-        if self.page == Page::Downloads {
-            if self.layout.download_clean_part.inflate(2.0, 2.0).contains(x, y) {
-                self.core.handle(Command::CleanPartialDownloads);
-                self.invalidate(hwnd, self.layout.header);
-                return;
-            }
-            if self.layout.download_clear_finished.inflate(2.0, 2.0).contains(x, y) {
-                self.core.handle(Command::ClearFinishedDownloads);
-                self.scroll = self.scroll.clamp(0.0, self.max_scroll());
-                self.invalidate(hwnd, self.layout.header);
-                self.invalidate(hwnd, self.list_area());
-                self.invalidate(hwnd, self.scrollbar_rect());
-                return;
-            }
-            if self.list_area().contains(x, y) {
-                let row = self.row_at(y);
-                let data = self.core.snapshot().downloads.get(row).map(|entry| {
-                    (
-                        entry.id,
-                        entry.state.is_active(),
-                        entry.path.clone(),
-                    )
-                });
-                if let Some((id, active, path)) = data {
-                    if self
-                        .download_action_rect(row, DownloadAction::Quality)
-                        .inflate(2.0, 2.0)
-                        .contains(x, y)
-                    {
-                        self.core.handle(Command::CycleDownloadQuality(id));
-                        self.invalidate(hwnd, self.row_rect(row));
-                        return;
-                    }
-                    if active {
-                        if self
-                            .download_action_rect(row, DownloadAction::Cancel)
-                            .inflate(2.0, 2.0)
-                            .contains(x, y)
-                        {
-                            self.core.handle(Command::CancelDownload(id));
-                            self.invalidate(hwnd, self.row_rect(row));
-                            return;
-                        }
-                    } else {
-                        if path.as_ref().is_some_and(|path| path.exists())
-                            && self
-                                .download_action_rect(row, DownloadAction::Open)
-                                .inflate(2.0, 2.0)
-                                .contains(x, y)
-                        {
-                            if let Some(path) = path.as_ref() {
-                                reveal_path(path);
-                            }
-                            return;
-                        }
-                        if self
-                            .download_action_rect(row, DownloadAction::Retry)
-                            .inflate(2.0, 2.0)
-                            .contains(x, y)
-                        {
-                            self.core.handle(Command::RetryDownload(id));
-                            self.invalidate(hwnd, self.row_rect(row));
-                            return;
-                        }
-                    }
-                }
-            }
         }
 
         if self.page == Page::NowPlaying {
@@ -6941,63 +6971,6 @@ impl App {
                     self.pick_files_requested = true;
                     return;
                 }
-            }
-        }
-
-        if self.page == Page::Smart && self.page_sort_rect().inflate(2.0, 2.0).contains(x, y) {
-            let current = self.core.snapshot().library_smart_kind;
-            let index = crate::core::library::SmartKind::ALL
-                .iter()
-                .position(|kind| *kind == current)
-                .unwrap_or(0);
-            let next = crate::core::library::SmartKind::ALL
-                [(index + 1) % crate::core::library::SmartKind::ALL.len()];
-            self.core.handle(Command::LibrarySmart(next));
-            self.scroll = 0.0;
-            self.invalidate_all(hwnd);
-            return;
-        }
-        if self.page == Page::Duplicates && self.page_sort_rect().inflate(2.0, 2.0).contains(x, y) {
-            let current = self.core.snapshot().library_duplicate_mode;
-            let index = DEDUPE_ORDER
-                .iter()
-                .position(|mode| *mode == current)
-                .unwrap_or(0);
-            let next = DEDUPE_ORDER[(index + 1) % DEDUPE_ORDER.len()];
-            self.core.handle(Command::LibraryDuplicates(next));
-            self.scroll = 0.0;
-            self.invalidate_all(hwnd);
-            return;
-        }
-
-        if self.page == Page::Statistics {
-            let stats = layout::statistics(&self.layout);
-            if stats.refresh.inflate(2.0, 2.0).contains(x, y) {
-                self.core.handle(Command::LibraryStats);
-                self.invalidate_all(hwnd);
-                return;
-            }
-            if stats.reset.inflate(2.0, 2.0).contains(x, y) {
-                // Confirmation opens a modal box; the shell does it after the
-                // borrow ends.
-                self.stats_reset_requested = true;
-                return;
-            }
-            if stats.recent.contains(x, y) {
-                let slot = ((y - stats.recent.top - 4.0) / layout::STATS_ROW_HEIGHT).floor();
-                if slot >= 0.0 {
-                    let index = slot as usize;
-                    let has_row = self
-                        .core
-                        .snapshot()
-                        .statistics
-                        .is_some_and(|stats| index < stats.recently_played.len());
-                    if has_row {
-                        self.core.handle(Command::StatisticsPlay(index));
-                        self.invalidate_all(hwnd);
-                    }
-                }
-                return;
             }
         }
 
@@ -7186,52 +7159,6 @@ impl App {
             }
         }
 
-        if self.page == Page::Search {
-            if self.layout.online_kind.inflate(2.0, 2.0).contains(x, y) {
-                if self.online_is_detail() {
-                    self.core.handle(Command::OnlineBack);
-                } else {
-                    let next = match self.core.snapshot().online.kind {
-                        crate::core::api::SearchKind::Song => crate::core::api::SearchKind::Album,
-                        crate::core::api::SearchKind::Album => crate::core::api::SearchKind::Song,
-                    };
-                    self.core.handle(Command::OnlineSetKind(next));
-                }
-                self.scroll = 0.0;
-                self.ui.set_hover(None);
-                self.invalidate_all(hwnd);
-                return;
-            }
-            if self.layout.online_queue_all.inflate(2.0, 2.0).contains(x, y) {
-                let query = self.core.snapshot().online.query.trim().to_string();
-                if query.starts_with("http://") || query.starts_with("https://") {
-                    self.core.handle(Command::OpenUrl(query));
-                } else {
-                    self.core.handle(Command::OnlineQueueAll);
-                }
-                return;
-            }
-            if self.layout.online_random.inflate(2.0, 2.0).contains(x, y) {
-                self.core.handle(Command::OnlineRandom);
-                self.scroll = 0.0;
-                self.invalidate(hwnd, self.layout.header);
-                self.invalidate(hwnd, self.layout.online_list);
-                return;
-            }
-            if self.online_page() > 0
-                && self.layout.library_prev.inflate(2.0, 2.0).contains(x, y)
-            {
-                self.turn_online_page(hwnd, -1);
-                return;
-            }
-            if self.online_has_more()
-                && self.layout.library_next.inflate(2.0, 2.0).contains(x, y)
-            {
-                self.turn_online_page(hwnd, 1);
-                return;
-            }
-        }
-
         if self.page == Page::Library {
             if self.layout.add_folder.inflate(2.0, 2.0).contains(x, y) {
                 self.pick_folder_requested = true;
@@ -7283,11 +7210,8 @@ impl App {
         if self.player_panel_open && !over_settings {
             self.set_player_panel(hwnd, false);
         }
-        if matches!(
-            self.page,
-            Page::Queue | Page::Folders | Page::Smart | Page::Duplicates | Page::Search
-                | Page::Discover | Page::Downloads
-        ) && self.scrollbar_rect().contains(x, y)
+        if matches!(self.page, Page::Queue | Page::Folders)
+            && self.scrollbar_rect().contains(x, y)
         {
             self.dragging_scrollbar = true;
             unsafe {
@@ -7355,20 +7279,10 @@ impl App {
             }
         }
 
-        if matches!(
-            self.page,
-            Page::Queue | Page::Library | Page::Folders | Page::Smart | Page::Duplicates
-                | Page::Search | Page::Discover
-        ) && self.list_area().contains(x, y)
+        if matches!(self.page, Page::Queue | Page::Library | Page::Folders)
+            && self.list_area().contains(x, y)
         {
-            let row = if self.online_wall_active() {
-                let Some(index) = self.wall_index_at(x, y) else {
-                    return;
-                };
-                index
-            } else {
-                self.row_at(y)
-            };
+            let row = self.row_at(y);
             if row < self.row_count() {
                 if self.page == Page::Folders {
                     let ctrl = unsafe { GetKeyState(0x11) } < 0;
@@ -7427,22 +7341,6 @@ impl App {
                 }
                 let command = match self.page {
                     Page::Library => Command::LibraryPlay(row),
-                    Page::Smart => Command::LibraryPlaySmart(row),
-                    Page::Duplicates => {
-                        let header = self
-                            .core
-                            .snapshot()
-                            .library_duplicate_headers
-                            .get(row)
-                            .copied()
-                            .unwrap_or(false);
-                        if header {
-                            return;
-                        }
-                        Command::LibraryPlayDuplicate(row)
-                    }
-                    Page::Search => Command::OnlinePlay(row),
-                    Page::Discover => Command::DiscoverPlay(row),
                     _ => match self.queue_index(row) {
                         Some(index) => Command::PlayIndex(index),
                         None => return,
@@ -8176,15 +8074,14 @@ impl App {
         std::mem::take(&mut self.queue_clear_requested)
     }
 
-    pub fn take_stats_reset(&mut self) -> bool {
-        std::mem::take(&mut self.stats_reset_requested)
-    }
-
     pub fn take_settings_action(&mut self) -> Option<SettingsAction> {
         self.settings_action.take()
     }
 
     pub fn on_wheel(&mut self, hwnd: HWND, wheel_delta: f32, over_list: bool) {
+        if self.is_migrated_simple_page() {
+            return;
+        }
         // A wheel while dragging is fine; dragging still owns the thumb.
         if self.page == Page::Settings {
             if self.settings_tab != SettingsTab::Library {
@@ -8296,18 +8193,9 @@ impl App {
                 Target::FolderPlayAll,
                 Target::FolderQueueAll,
             ]),
-            Page::Search => page.extend([
-                Target::OnlineKind,
-                Target::OnlineBack,
-                Target::OnlineQueueAll,
-                Target::OnlineRandom,
-                Target::OnlineWall,
-                Target::OnlinePrev,
-                Target::OnlineNext,
-            ]),
-            Page::Discover => page.push(Target::DiscoverRefresh),
+            Page::Search => {}
+            Page::Discover => {}
             Page::Statistics => {
-                page.extend([Target::StatsRefresh, Target::StatsReset]);
                 let recent = self
                     .core
                     .snapshot()
@@ -8319,11 +8207,9 @@ impl App {
                     (stats.recent.height() / layout::STATS_ROW_HEIGHT).floor().max(0.0) as usize;
                 page.extend((0..recent.min(visible)).map(Target::StatsRecent));
             }
-            Page::Downloads => {
-                page.extend([Target::DownloadsCleanPart, Target::DownloadsClearFinished])
-            }
-            Page::Smart => page.extend([Target::SmartKind]),
-            Page::Duplicates => page.extend([Target::DuplicateMode]),
+            Page::Downloads => {}
+            Page::Smart => {}
+            Page::Duplicates => {}
             // Focused settings rows would require inline editors; tabs are the
             // useful keyboard navigation target on this page.
             Page::Settings => {
@@ -9019,7 +8905,7 @@ impl App {
     }
 
     /// Drag the queue scrollbar: map the cursor to the thumb travel.
-    fn scroll_to_y(&mut self, hwnd: HWND, y: f32) {
+    pub(crate) fn scroll_to_y(&mut self, hwnd: HWND, y: f32) {
         let bar = self.scrollbar_rect();
         let count = self.row_count();
         if count == 0 {

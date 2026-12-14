@@ -63,27 +63,7 @@ pub enum Target {
     /// Now Playing card: play/pause and open-file actions.
     CardPlay,
     CardOpen,
-    /// Smart playlist preset / duplicate mode selectors.
-    SmartKind,
-    DuplicateMode,
-    /// Online search page: kind toggle / back, queue-all and random batch.
-    OnlineKind,
-    OnlineBack,
-    OnlineQueueAll,
-    OnlineRandom,
-    OnlinePrev,
-    OnlineNext,
-    /// Toggle the album/artist detail cover grid.
-    OnlineWall,
-    /// Discover page refresh.
-    DiscoverRefresh,
-    /// Download manager row buttons and toolbar.
-    DownloadAction(usize, DownloadAction),
-    DownloadsCleanPart,
-    DownloadsClearFinished,
-    /// Statistics page toolbar and recently-played rows.
-    StatsRefresh,
-    StatsReset,
+    /// Statistics page recently-played rows.
     StatsRecent(usize),
     /// Lyrics panel header actions.
     LyricsPick,

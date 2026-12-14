@@ -34,13 +34,12 @@ use crate::app::{App, Page};
 use crate::core::util::image_util::RgbaImage;
 use crate::layout::{self, Rect};
 use crate::theme::Palette;
-use crate::ui::{ButtonState, DownloadAction, Input, Target};
+use crate::ui::{ButtonState, Input, Target};
 
 // GDI colors (COLORREF is 0x00BBGGRR).
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum FontKind {
-    Title = 0,
     NowTitle = 1,
     Body = 2,
     Small = 3,
@@ -325,27 +324,11 @@ impl Painter {
         self.draw_header(hdc, app, dirty, scale, dpi);
         match app.page {
             Page::NowPlaying => self.draw_now_playing(hdc, app, dirty, scale, dpi),
-            Page::Search => {
-                if app.online_wall_active() {
-                    self.draw_cover_wall(hdc, app, dirty, scale, dpi);
-                    if hits(app.layout.library_pager, dirty) {
-                        self.draw_online_pager(hdc, app, scale, dpi);
-                    }
-                } else if app.row_count() == 0 {
-                    self.draw_placeholder(hdc, app, dirty, scale, dpi);
-                    // The pager must stay visible on an empty result page.
-                    if hits(app.layout.library_pager, dirty) {
-                        self.draw_online_pager(hdc, app, scale, dpi);
-                    }
-                } else {
-                    self.draw_list(hdc, app, dirty, scale, dpi);
-                }
-            }
-            Page::Statistics => self.draw_statistics(hdc, app, dirty, scale, dpi),
             Page::Settings => self.draw_settings(hdc, app, dirty, scale, dpi),
-            Page::Downloads => self.draw_downloads(hdc, app, dirty, scale, dpi),
-            Page::Queue | Page::Library | Page::Folders | Page::Smart | Page::Duplicates
-            | Page::Discover => {
+            // Ticket 09 pages are painted by crate page widgets in `pages.rs`.
+            Page::Search | Page::Discover | Page::Statistics | Page::Smart
+            | Page::Duplicates | Page::Downloads => {}
+            Page::Queue | Page::Library | Page::Folders => {
                 self.draw_list(hdc, app, dirty, scale, dpi)
             }
         }
@@ -724,17 +707,10 @@ impl Painter {
         // Toolbars below the header rect are painted here; without this second
         // test, a hover invalidation of one button erased it (the background
         // was repainted, the button itself was skipped).
-        let online_toolbar = Rect::new(
-            layout.online_search.left - 4.0,
-            layout.online_search.top - 4.0,
-            layout.header.right + 4.0,
-            layout.online_search.bottom + 4.0,
-        );
         let queue_toolbar = layout::queue_toolbar(&layout);
         let toolbar_dirty = (app.page == Page::Folders
             && hits(layout::folder_toolbar(&layout), dirty))
             || (app.page == Page::Library && hits(layout::library_controls(&layout), dirty))
-            || (app.page == Page::Search && hits(online_toolbar, dirty))
             // The queue filter frame lives outside the header rect; without
             // this, focusing/hovering only the filter repaints the background
             // but skips the frame, leaving a flat black hole.
@@ -743,98 +719,6 @@ impl Painter {
             return;
         }
         let controls = layout::library_controls(&layout);
-        let page_sort = app.page_sort_rect();
-        if app.page == Page::Smart && hits(page_sort.inflate(2.0, 2.0), dirty) {
-            let snapshot = app.core.snapshot();
-            self.button(
-                hdc,
-                page_sort,
-                &format!("智能 · {} ▾", snapshot.library_smart_kind.label()),
-                scale,
-                dpi,
-                app.button_state(Target::SmartKind, false),
-            );
-        }
-        if app.page == Page::Duplicates && hits(page_sort.inflate(2.0, 2.0), dirty) {
-            let snapshot = app.core.snapshot();
-            let mode = match snapshot.library_duplicate_mode {
-                crate::config::DedupeMode::Metadata => "元数据",
-                crate::config::DedupeMode::Path => "路径",
-                crate::config::DedupeMode::Fingerprint => "指纹",
-            };
-            self.button(
-                hdc,
-                page_sort,
-                &format!("查重 · {mode} ▾"),
-                scale,
-                dpi,
-                app.button_state(Target::DuplicateMode, false),
-            );
-        }
-
-        if app.page == Page::Search && hits(online_toolbar, dirty) {
-            let border = if app.ui.focused(Input::Search) {
-                self.pal.accent
-            } else {
-                self.pal.explicit_border
-            };
-            self.frame(hdc, layout.online_search, border, self.pal.search_bg, scale);
-            let kind_label = if app.online_is_detail() {
-                "返回".to_string()
-            } else {
-                format!("类型 · {} ▾", app.online_kind_label())
-            };
-            self.button(
-                hdc,
-                layout.online_kind,
-                &kind_label,
-                scale,
-                dpi,
-                app.button_state(
-                    if app.online_is_detail() {
-                        Target::OnlineBack
-                    } else {
-                        Target::OnlineKind
-                    },
-                    false,
-                ),
-            );
-            let query = app.online_query_text();
-            if query.trim().starts_with("http://") || query.trim().starts_with("https://") {
-                self.button(
-                    hdc,
-                    layout.online_queue_all,
-                    "打开链接",
-                    scale,
-                    dpi,
-                    app.button_state(Target::OnlineQueueAll, false),
-                );
-            } else if app.online_can_queue_all() {
-                self.button(
-                    hdc,
-                    layout.online_queue_all,
-                    "全部入队",
-                    scale,
-                    dpi,
-                    app.button_state(Target::OnlineQueueAll, false),
-                );
-            } else {
-                self.button_disabled(hdc, layout.online_queue_all, "全部入队", scale, dpi);
-            }
-            self.button(
-                hdc,
-                layout.online_random,
-                if app.online_is_detail() {
-                    "加载更多"
-                } else {
-                    "随机推荐"
-                },
-                scale,
-                dpi,
-                app.button_state(Target::OnlineRandom, false),
-            );
-        }
-
         if app.page == Page::Library && hits(controls, dirty) {
             // Bare native EDIT sits on top; draw the frame and buttons here.
             let border = if app.ui.focused(Input::Search) {
@@ -954,16 +838,6 @@ impl Painter {
                 );
             }
         }
-        if app.page == Page::Discover && hits(layout.discover_refresh.inflate(2.0, 2.0), dirty) {
-            self.button(
-                hdc,
-                layout.discover_refresh,
-                "换一批",
-                scale,
-                dpi,
-                app.button_state(Target::DiscoverRefresh, false),
-            );
-        }
         if app.page == Page::Folders {
             if hits(layout.folder_back.inflate(2.0, 2.0), dirty) {
                 if app.folder_can_go_back() {
@@ -1017,15 +891,7 @@ impl Painter {
     fn draw_list(&mut self, hdc: HDC, app: &App, dirty: &[Rect], scale: f32, dpi: f32) {
         let layout = app.layout;
         let area = app.list_area();
-        let list_box = if matches!(
-            app.page,
-            Page::Queue
-                | Page::Folders
-                | Page::Smart
-                | Page::Duplicates
-                | Page::Search
-                | Page::Discover
-        ) {
+        let list_box = if matches!(app.page, Page::Queue | Page::Folders) {
             Rect::new(
                 area.left,
                 area.top,
@@ -1035,7 +901,7 @@ impl Painter {
         } else {
             area
         };
-        let paged = matches!(app.page, Page::Library | Page::Search);
+        let paged = app.page == Page::Library;
         let folders = app.page == Page::Folders;
         if !hits(list_box, dirty) && !(paged && hits(layout.library_pager, dirty)) {
             return;
@@ -1065,30 +931,6 @@ impl Painter {
             let Some(info) = app.row_info(index) else {
                 continue;
             };
-            if info.header {
-                self.fill(hdc, row, self.pal.panel, scale);
-                self.text(
-                    hdc,
-                    FontKind::Small,
-                    info.title,
-                    Rect::new(row.left + 10.0, row.top, row.right - 10.0, row.top + 20.0),
-                    self.pal.accent_text,
-                    0,
-                    scale,
-                    dpi,
-                );
-                self.text(
-                    hdc,
-                    FontKind::Small,
-                    info.artist,
-                    Rect::new(row.left + 10.0, row.top + 18.0, row.right - 10.0, row.bottom),
-                    self.pal.muted,
-                    0,
-                    scale,
-                    dpi,
-                );
-                continue;
-            }
             if folders && app.is_folder_selected(index) {
                 self.fill(hdc, row, self.pal.row_selected, scale);
             } else if info.current {
@@ -1303,11 +1145,7 @@ impl Painter {
             let _ = RestoreDC(hdc, saved);
         }
 
-        if matches!(
-            app.page,
-            Page::Queue | Page::Folders | Page::Smart | Page::Duplicates | Page::Downloads
-                | Page::Discover | Page::Search
-        ) {
+        if matches!(app.page, Page::Queue | Page::Folders) {
             let bar = app.scrollbar_rect();
             if hits(bar, dirty) {
                 self.fill(hdc, bar, self.pal.scroll_track, scale);
@@ -1342,351 +1180,11 @@ impl Painter {
             }
         }
         if paged && hits(layout.library_pager, dirty) {
-            if app.page == Page::Library {
-                self.draw_library_pager(hdc, app, scale, dpi);
-            } else {
-                self.draw_online_pager(hdc, app, scale, dpi);
-            }
+            self.draw_library_pager(hdc, app, scale, dpi);
         }
     }
 
     /// Album/artist detail cover wall: square covers with title/artist below.
-    fn draw_cover_wall(&mut self, hdc: HDC, app: &App, dirty: &[Rect], scale: f32, dpi: f32) {
-        let area = app.list_area();
-        if !hits(area, dirty) {
-            return;
-        }
-        let saved = unsafe { SaveDC(hdc) };
-        unsafe {
-            let _ = IntersectClipRect(
-                hdc,
-                (area.left * scale).floor() as i32,
-                (area.top * scale).floor() as i32,
-                (area.right * scale).ceil() as i32,
-                (area.bottom * scale).ceil() as i32,
-            );
-        }
-        let (first, last) = app.wall_visible_range();
-        for index in first..last {
-            let card = app.row_rect(index);
-            if card.bottom + 42.0 <= area.top || card.top >= area.bottom {
-                continue;
-            }
-            if !hits(Rect::new(card.left, card.top, card.right, card.bottom + 40.0), dirty) {
-                continue;
-            }
-            self.fill(hdc, card, self.pal.cover, scale);
-            let drawn = app
-                .row_cover(index)
-                .is_some_and(|image| self.cover(hdc, card, image, scale));
-            if !drawn {
-                self.fill(hdc, card, self.pal.button_bg, scale);
-                self.text(
-                    hdc,
-                    FontKind::GlyphLarge,
-                    "♪",
-                    card,
-                    self.pal.text_disabled,
-                    DT_CENTER.0,
-                    scale,
-                    dpi,
-                );
-            }
-            let Some(info) = app.row_info(index) else {
-                continue;
-            };
-            self.text(
-                hdc,
-                FontKind::Body,
-                info.title,
-                Rect::new(card.left, card.bottom + 2.0, card.right, card.bottom + 21.0),
-                self.pal.text,
-                DT_END_ELLIPSIS.0,
-                scale,
-                dpi,
-            );
-            self.text(
-                hdc,
-                FontKind::Small,
-                info.artist,
-                Rect::new(card.left, card.bottom + 20.0, card.right, card.bottom + 38.0),
-                self.pal.muted,
-                DT_END_ELLIPSIS.0,
-                scale,
-                dpi,
-            );
-        }
-        unsafe {
-            let _ = RestoreDC(hdc, saved);
-        }
-        // The cover grid skips `draw_list`, so it owns its scrollbar.
-        let bar = app.scrollbar_rect();
-        if hits(bar, dirty) {
-            self.fill(hdc, bar, self.pal.scroll_track, scale);
-            let view_height = area.height();
-            let content_height = app.scroll_content_height();
-            if content_height > view_height && content_height > 0.0 {
-                let thumb_height = (view_height * view_height / content_height).max(24.0);
-                let travel = (view_height - thumb_height).max(0.0);
-                let max_scroll = app.max_scroll();
-                let ratio = if max_scroll > 0.0 {
-                    (app.scroll / max_scroll).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let thumb_top = bar.top + travel * ratio;
-                self.fill(
-                    hdc,
-                    Rect::new(
-                        bar.left + 2.0,
-                        thumb_top,
-                        bar.right - 2.0,
-                        thumb_top + thumb_height,
-                    ),
-                    if app.ui.pressed(Target::Scrollbar) || app.ui.hovered(Target::Scrollbar) {
-                        self.pal.scroll_thumb_hover
-                    } else {
-                        self.pal.scroll_thumb
-                    },
-                    scale,
-                );
-            }
-        }
-    }
-
-    fn draw_downloads(&mut self, hdc: HDC, app: &App, dirty: &[Rect], scale: f32, dpi: f32) {
-        let layout = app.layout;
-        if hits(layout.download_clean_part.inflate(2.0, 2.0), dirty) {
-            self.button(
-                hdc,
-                layout.download_clean_part,
-                "清理 .part",
-                scale,
-                dpi,
-                app.button_state(Target::DownloadsCleanPart, false),
-            );
-        }
-        if hits(layout.download_clear_finished.inflate(2.0, 2.0), dirty) {
-            let finished = app
-                .core
-                .snapshot()
-                .downloads
-                .iter()
-                .filter(|row| !row.state.is_active())
-                .count();
-            self.button(
-                hdc,
-                layout.download_clear_finished,
-                &format!("清除已完成 ({finished})"),
-                scale,
-                dpi,
-                app.button_state(Target::DownloadsClearFinished, false),
-            );
-        }
-
-        let area = layout.download_list;
-        if !hits(area, dirty) {
-            return;
-        }
-        let snapshot = app.core.snapshot();
-        if snapshot.downloads.is_empty() {
-            self.text(
-                hdc,
-                FontKind::Title,
-                "暂无下载任务",
-                Rect::new(
-                    area.left + 24.0,
-                    area.top + 40.0,
-                    area.right - 24.0,
-                    area.top + 78.0,
-                ),
-                self.pal.text,
-                0,
-                scale,
-                dpi,
-            );
-            self.text(
-                hdc,
-                FontKind::Body,
-                "在搜索页右键歌曲选择“下载”。可在此重试失败任务、清理 .part，并调整每个任务的音质。",
-                Rect::new(
-                    area.left + 24.0,
-                    area.top + 84.0,
-                    area.right - 24.0,
-                    area.top + 116.0,
-                ),
-                self.pal.muted,
-                0,
-                scale,
-                dpi,
-            );
-            return;
-        }
-
-        let saved = unsafe { SaveDC(hdc) };
-        unsafe {
-            let _ = IntersectClipRect(
-                hdc,
-                (area.left * scale).floor() as i32,
-                (area.top * scale).floor() as i32,
-                (area.right * scale).ceil() as i32,
-                (area.bottom * scale).ceil() as i32,
-            );
-        }
-        let error_color = COLORREF(0x005A5AF0);
-        let (first, last) = app.visible_rows();
-        for index in first..last {
-            let row = app.row_rect(index);
-            if row.bottom <= area.top || row.top >= area.bottom || !hits(row, dirty) {
-                continue;
-            }
-            let Some(entry) = snapshot.downloads.get(index) else {
-                continue;
-            };
-            if app.ui.hovered(Target::Row(index)) {
-                self.fill(hdc, row, self.pal.row_hover, scale);
-            }
-            if app.ui.pressed(Target::Row(index)) {
-                self.fill(hdc, row, self.pal.row_pressed, scale);
-            }
-
-            let quality_rect = app.download_action_rect(index, DownloadAction::Quality);
-            let text_right = (quality_rect.left - 10.0).max(row.left + 120.0);
-            self.text(
-                hdc,
-                FontKind::Body,
-                &entry.title,
-                Rect::new(row.left + 14.0, row.top + 4.0, text_right, row.top + 22.0),
-                self.pal.text,
-                DT_END_ELLIPSIS.0,
-                scale,
-                dpi,
-            );
-            let progress = match (entry.state.is_active(), entry.total) {
-                (true, Some(total)) if total > 0 => {
-                    format!("{:.0}%", entry.received as f64 * 100.0 / total as f64)
-                }
-                (true, _) => format!("{} KB", entry.received / 1024),
-                _ => String::new(),
-            };
-            let mut detail = format!("{} · {}", entry.artist, entry.state.label());
-            if !progress.is_empty() {
-                detail.push_str(" · ");
-                detail.push_str(&progress);
-            }
-            if let Some(error) = entry.error.as_deref() {
-                detail.push_str(" · ");
-                detail.push_str(error);
-            }
-            self.text(
-                hdc,
-                FontKind::Small,
-                &detail,
-                Rect::new(
-                    row.left + 14.0,
-                    row.top + 20.0,
-                    text_right,
-                    row.bottom - 3.0,
-                ),
-                if entry.error.is_some() {
-                    error_color
-                } else if entry.state.is_active() {
-                    self.pal.accent_text
-                } else {
-                    self.pal.muted
-                },
-                DT_END_ELLIPSIS.0,
-                scale,
-                dpi,
-            );
-
-            // Thin progress strip above the row's bottom edge.
-            if entry.state.is_active()
-                && let Some(total) = entry.total.filter(|total| *total > 0)
-            {
-                let track = Rect::new(row.left + 14.0, row.bottom - 2.0, text_right, row.bottom);
-                self.fill(hdc, track, self.pal.scroll_track, scale);
-                let ratio = (entry.received as f32 / total as f32).clamp(0.0, 1.0);
-                let filled = Rect::new(
-                    track.left,
-                    track.top,
-                    track.left + track.width() * ratio,
-                    track.bottom,
-                );
-                self.fill(hdc, filled, self.pal.accent, scale);
-            }
-
-            if entry.state.is_active() {
-                self.button_disabled(
-                    hdc,
-                    quality_rect,
-                    &app.download_quality_label(index),
-                    scale,
-                    dpi,
-                );
-            } else {
-                self.button(
-                    hdc,
-                    quality_rect,
-                    &app.download_quality_label(index),
-                    scale,
-                    dpi,
-                    app.button_state(
-                        Target::DownloadAction(index, DownloadAction::Quality),
-                        false,
-                    ),
-                );
-            }
-
-            let has_path = entry.path.as_ref().is_some_and(|path| path.exists());
-            if entry.state.is_active() {
-                let cancel =
-                    app.download_action_rect(index, DownloadAction::Cancel);
-                self.button(
-                    hdc,
-                    cancel,
-                    "取消",
-                    scale,
-                    dpi,
-                    app.button_state(
-                        Target::DownloadAction(index, DownloadAction::Cancel),
-                        false,
-                    ),
-                );
-            } else {
-                if has_path {
-                    let open = app.download_action_rect(index, DownloadAction::Open);
-                    self.button(
-                        hdc,
-                        open,
-                        "打开",
-                        scale,
-                        dpi,
-                        app.button_state(
-                            Target::DownloadAction(index, DownloadAction::Open),
-                            false,
-                        ),
-                    );
-                }
-                let retry = app.download_action_rect(index, DownloadAction::Retry);
-                self.button(
-                    hdc,
-                    retry,
-                    "重试",
-                    scale,
-                    dpi,
-                    app.button_state(
-                        Target::DownloadAction(index, DownloadAction::Retry),
-                        false,
-                    ),
-                );
-            }
-        }
-        unsafe {
-            let _ = RestoreDC(hdc, saved);
-        }
-    }
-
     /// Footer pager for the paged library list: prev / page / next, with the
     /// dynamically computed rows-per-page on the right.
     fn draw_library_pager(&mut self, hdc: HDC, app: &App, scale: f32, dpi: f32) {
@@ -1743,78 +1241,6 @@ impl Painter {
                 hdc,
                 FontKind::Small,
                 &format!("每页 {} 首", app.library_page_size()),
-                layout.library_page_size,
-                self.pal.muted,
-                DT_RIGHT.0,
-                scale,
-                dpi,
-            );
-        }
-    }
-
-    fn draw_online_pager(&mut self, hdc: HDC, app: &App, scale: f32, dpi: f32) {
-        let layout = app.layout;
-        let page = app.online_page();
-        self.fill(
-            hdc,
-            Rect::new(
-                layout.library_pager.left,
-                layout.library_pager.top - 8.0,
-                layout.library_pager.right,
-                layout.library_pager.top - 7.0,
-            ),
-            self.pal.divider,
-            scale,
-        );
-        if page > 0 {
-            self.button(
-                hdc,
-                layout.library_prev,
-                "上一页",
-                scale,
-                dpi,
-                app.button_state(Target::OnlinePrev, false),
-            );
-        } else {
-            self.button_disabled(hdc, layout.library_prev, "上一页", scale, dpi);
-        }
-        if app.online_has_more() {
-            self.button(
-                hdc,
-                layout.library_next,
-                "下一页",
-                scale,
-                dpi,
-                app.button_state(Target::OnlineNext, false),
-            );
-        } else {
-            self.button_disabled(hdc, layout.library_next, "下一页", scale, dpi);
-        }
-        self.text(
-            hdc,
-            FontKind::Small,
-            &format!("第 {} 页", page + 1),
-            layout.library_page_label,
-            self.pal.muted,
-            DT_CENTER.0,
-            scale,
-            dpi,
-        );
-        if app.online_is_detail() {
-            self.button(
-                hdc,
-                layout.online_wall,
-                if app.online_wall_active() { "列表" } else { "封面墙" },
-                scale,
-                dpi,
-                app.button_state(Target::OnlineWall, app.online_wall_active()),
-            );
-        }
-        if layout.library_page_size.width() > 0.0 && !app.online_is_detail() {
-            self.text(
-                hdc,
-                FontKind::Small,
-                &format!("本页 {} 项 · 每页 {}", app.row_count(), app.online_page_size()),
                 layout.library_page_size,
                 self.pal.muted,
                 DT_RIGHT.0,
@@ -2540,374 +1966,6 @@ impl Painter {
         );
     }
 
-    fn draw_statistics(&mut self, hdc: HDC, app: &App, dirty: &[Rect], scale: f32, dpi: f32) {
-        let layout = app.layout;
-        let stats_layout = layout::statistics(&layout);
-        let area = Rect::new(
-            layout.content.left,
-            layout.header.bottom,
-            layout.content.right,
-            layout.player.top,
-        );
-        if !hits(area, dirty) {
-            return;
-        }
-        let snapshot = app.core.snapshot();
-        if hits(
-            Rect::new(
-                stats_layout.refresh.left,
-                stats_layout.refresh.top,
-                stats_layout.reset.right,
-                stats_layout.reset.bottom,
-            ),
-            dirty,
-        ) {
-            self.button(
-                hdc,
-                stats_layout.refresh,
-                "刷新",
-                scale,
-                dpi,
-                app.button_state(Target::StatsRefresh, false),
-            );
-            self.button(
-                hdc,
-                stats_layout.reset,
-                "重置统计",
-                scale,
-                dpi,
-                app.button_state(Target::StatsReset, false),
-            );
-        }
-
-        let stats = snapshot.statistics;
-        let values: [(&str, String); 8] = match stats {
-            Some(stats) => [
-                ("曲目", stats.tracks.to_string()),
-                ("歌手", stats.artists.to_string()),
-                ("专辑", stats.albums.to_string()),
-                (
-                    "总时长",
-                    if stats.total_secs > 0.0 {
-                        crate::core::util::format_time(stats.total_secs)
-                    } else {
-                        "--".to_string()
-                    },
-                ),
-                ("播放次数", stats.total_plays.to_string()),
-                ("无损曲目", stats.lossless.to_string()),
-                ("缺失文件", stats.missing.to_string()),
-                ("曲库占用", format_bytes(stats.total_bytes)),
-            ],
-            None => [
-                ("曲目", "—".to_string()),
-                ("歌手", "—".to_string()),
-                ("专辑", "—".to_string()),
-                ("总时长", "—".to_string()),
-                ("播放次数", "—".to_string()),
-                ("无损曲目", "—".to_string()),
-                ("缺失文件", "—".to_string()),
-                ("曲库占用", "—".to_string()),
-            ],
-        };
-        for (index, (label, value)) in values.iter().enumerate() {
-            let card = stats_layout.summary[index];
-            if !hits(card.inflate(1.0, 1.0), dirty) {
-                continue;
-            }
-            self.fill(hdc, card, self.pal.card, scale);
-            self.text(
-                hdc,
-                FontKind::Small,
-                label,
-                Rect::new(card.left + 12.0, card.top + 4.0, card.right - 8.0, card.top + 22.0),
-                self.pal.muted,
-                0,
-                scale,
-                dpi,
-            );
-            self.text(
-                hdc,
-                FontKind::Body,
-                value,
-                Rect::new(card.left + 12.0, card.top + 20.0, card.right - 8.0, card.bottom - 2.0),
-                self.pal.text,
-                0,
-                scale,
-                dpi,
-            );
-        }
-
-        // Recently played (clickable: plays the row).
-        if hits(stats_layout.recent_header.inflate(2.0, 2.0), dirty) {
-            self.text(
-                hdc,
-                FontKind::Body,
-                "最近播放",
-                stats_layout.recent_header,
-                self.pal.text,
-                0,
-                scale,
-                dpi,
-            );
-        }
-        self.fill(hdc, stats_layout.recent, self.pal.panel, scale);
-        let recent: &[_] = stats
-            .map(|stats| stats.recently_played.as_slice())
-            .unwrap_or(&[]);
-        if recent.is_empty() {
-            self.text(
-                hdc,
-                FontKind::Small,
-                "还没有播放记录",
-                stats_layout.recent.inset(12.0, 8.0),
-                self.pal.muted,
-                0,
-                scale,
-                dpi,
-            );
-        }
-        let row_height = layout::STATS_ROW_HEIGHT;
-        let rows = ((stats_layout.recent.height() - 8.0) / row_height).max(0.0) as usize;
-        for (index, entry) in recent.iter().take(rows).enumerate() {
-            let top = stats_layout.recent.top + 4.0 + index as f32 * row_height;
-            let row = Rect::new(
-                stats_layout.recent.left + 4.0,
-                top,
-                stats_layout.recent.right - 4.0,
-                top + row_height - 2.0,
-            );
-            if !hits(row.inflate(1.0, 1.0), dirty) {
-                continue;
-            }
-            if app.ui.hovered(Target::StatsRecent(index)) {
-                self.fill(hdc, row, self.pal.row_hover, scale);
-            }
-            let title = if entry.title.trim().is_empty() {
-                entry
-                    .path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| entry.path.display().to_string())
-            } else {
-                entry.title.clone()
-            };
-            self.text(
-                hdc,
-                FontKind::Small,
-                &title,
-                Rect::new(row.left + 8.0, row.top, row.right - 70.0, row.top + 18.0),
-                self.pal.text,
-                0,
-                scale,
-                dpi,
-            );
-            let subtitle = if entry.artist.trim().is_empty() {
-                entry.format.clone()
-            } else {
-                entry.artist.clone()
-            };
-            self.text(
-                hdc,
-                FontKind::Small,
-                &subtitle,
-                Rect::new(row.left + 8.0, row.top + 18.0, row.right - 70.0, row.bottom),
-                self.pal.muted,
-                0,
-                scale,
-                dpi,
-            );
-            if let Some(seconds) = entry.duration {
-                self.text(
-                    hdc,
-                    FontKind::Small,
-                    &crate::core::util::format_time(seconds),
-                    Rect::new(row.right - 64.0, row.top, row.right - 6.0, row.bottom),
-                    self.pal.muted,
-                    DT_RIGHT.0,
-                    scale,
-                    dpi,
-                );
-            }
-        }
-
-        // Artist leaderboard.
-        if hits(stats_layout.artists_header.inflate(2.0, 2.0), dirty) {
-            self.text(
-                hdc,
-                FontKind::Body,
-                "歌手榜",
-                stats_layout.artists_header,
-                self.pal.text,
-                0,
-                scale,
-                dpi,
-            );
-        }
-        self.fill(hdc, stats_layout.artists, self.pal.panel, scale);
-        let artists: &[_] = stats.map(|stats| stats.top_artists.as_slice()).unwrap_or(&[]);
-        if artists.is_empty() {
-            self.text(
-                hdc,
-                FontKind::Small,
-                "暂无播放统计",
-                stats_layout.artists.inset(12.0, 8.0),
-                self.pal.muted,
-                0,
-                scale,
-                dpi,
-            );
-        }
-        let artist_rows = (stats_layout.artists.height() / 24.0).max(0.0) as usize;
-        for (index, (artist, plays)) in artists.iter().take(artist_rows).enumerate() {
-            let top = stats_layout.artists.top + index as f32 * 24.0;
-            let row = Rect::new(
-                stats_layout.artists.left + 8.0,
-                top,
-                stats_layout.artists.right - 8.0,
-                top + 24.0,
-            );
-            if !hits(row, dirty) {
-                continue;
-            }
-            self.text(
-                hdc,
-                FontKind::Small,
-                &format!("{}. {}", index + 1, artist),
-                Rect::new(row.left, row.top, row.right - 54.0, row.bottom),
-                self.pal.text,
-                0,
-                scale,
-                dpi,
-            );
-            self.text(
-                hdc,
-                FontKind::Small,
-                &format!("{plays} 次"),
-                Rect::new(row.right - 54.0, row.top, row.right, row.bottom),
-                self.pal.muted,
-                DT_RIGHT.0,
-                scale,
-                dpi,
-            );
-        }
-
-        // Track leaderboard.
-        if hits(stats_layout.tracks_header.inflate(2.0, 2.0), dirty) {
-            self.text(
-                hdc,
-                FontKind::Body,
-                "曲目榜",
-                stats_layout.tracks_header,
-                self.pal.text,
-                0,
-                scale,
-                dpi,
-            );
-        }
-        self.fill(hdc, stats_layout.tracks, self.pal.panel, scale);
-        let tracks: &[_] = stats.map(|stats| stats.top_tracks.as_slice()).unwrap_or(&[]);
-        if tracks.is_empty() {
-            self.text(
-                hdc,
-                FontKind::Small,
-                "暂无播放统计",
-                stats_layout.tracks.inset(12.0, 8.0),
-                self.pal.muted,
-                0,
-                scale,
-                dpi,
-            );
-        }
-        let track_rows = (stats_layout.tracks.height() / 24.0).max(0.0) as usize;
-        for (index, (title, artist, plays)) in tracks.iter().take(track_rows).enumerate() {
-            let top = stats_layout.tracks.top + index as f32 * 24.0;
-            let row = Rect::new(
-                stats_layout.tracks.left + 8.0,
-                top,
-                stats_layout.tracks.right - 8.0,
-                top + 24.0,
-            );
-            if !hits(row, dirty) {
-                continue;
-            }
-            let title = if artist.trim().is_empty() {
-                title.clone()
-            } else {
-                format!("{title} · {artist}")
-            };
-            self.text(
-                hdc,
-                FontKind::Small,
-                &format!("{}. {title}", index + 1),
-                Rect::new(row.left, row.top, row.right - 54.0, row.bottom),
-                self.pal.text,
-                0,
-                scale,
-                dpi,
-            );
-            self.text(
-                hdc,
-                FontKind::Small,
-                &format!("{plays} 次"),
-                Rect::new(row.right - 54.0, row.top, row.right, row.bottom),
-                self.pal.muted,
-                DT_RIGHT.0,
-                scale,
-                dpi,
-            );
-        }
-    }
-
-    fn draw_placeholder(&mut self, hdc: HDC, app: &App, dirty: &[Rect], scale: f32, dpi: f32) {
-        let layout = app.layout;
-        let area = Rect::new(
-            layout.content.left + 48.0,
-            layout.header.bottom + 48.0,
-            layout.content.right - 48.0,
-            layout.content.bottom - 48.0,
-        );
-        if !hits(area, dirty) {
-            return;
-        }
-        let (title, hint) = if app.page == Page::Search {
-            let snapshot = app.core.snapshot();
-            let hint = if let Some(error) = snapshot.online.error() {
-                error.to_string()
-            } else if snapshot.online.loading() {
-                "正在请求在线音源…".to_string()
-            } else if snapshot.online.query.trim().is_empty() {
-                "在上方输入歌名、歌手或专辑；也可以粘贴 http(s) 链接后回车直接播放。"
-                    .to_string()
-            } else {
-                "没有找到匹配的曲目。换个关键词，或点“随机推荐”。".to_string()
-            };
-            ("在线搜索", hint)
-        } else {
-            ("提示", String::new())
-        };
-        self.text(
-            hdc,
-            FontKind::Title,
-            title,
-            Rect::new(area.left, area.top, area.right, area.top + 40.0),
-            self.pal.text,
-            0,
-            scale,
-            dpi,
-        );
-        self.text(
-            hdc,
-            FontKind::Body,
-            &hint,
-            Rect::new(area.left, area.top + 48.0, area.right, area.top + 90.0),
-            self.pal.muted,
-            0,
-            scale,
-            dpi,
-        );
-    }
-
     fn placeholder_thumb(&mut self, hdc: HDC, area: Rect, scale: f32, dpi: f32) {
         self.text(
             hdc,
@@ -3273,7 +2331,6 @@ impl Painter {
             return *font;
         }
         let (size, weight, face) = match kind {
-            FontKind::Title => (20.0, 700, "Microsoft YaHei UI"),
             FontKind::NowTitle => (30.0, 700, "Microsoft YaHei UI"),
             FontKind::Body => (13.5, 400, "Microsoft YaHei UI"),
             FontKind::Small => (11.5, 400, "Microsoft YaHei UI"),
@@ -3389,22 +2446,6 @@ fn box_blur_rgb(input: &[u8], output: &mut [u8], width: usize, height: usize) { 
             output[index + 1] = (sum[1] / count) as u8;
             output[index + 2] = (sum[2] / count) as u8;
         }
-    }
-}
-
-fn format_bytes(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = KIB * 1024.0;
-    const GIB: f64 = MIB * 1024.0;
-    let value = bytes as f64;
-    if value >= GIB {
-        format!("{:.1} GB", value / GIB)
-    } else if value >= MIB {
-        format!("{:.0} MB", value / MIB)
-    } else if value >= KIB {
-        format!("{:.0} KB", value / KIB)
-    } else {
-        format!("{bytes} B")
     }
 }
 

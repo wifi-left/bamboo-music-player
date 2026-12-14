@@ -20,6 +20,7 @@ use bamboo_native_ui::{
 use windows::Win32::Foundation::HWND;
 
 use crate::app::{App, Page, SettingsTab};
+use crate::pages::{PageMsg, PageUi};
 use crate::layout::NAV_ITEMS;
 use crate::ui::Target;
 
@@ -83,6 +84,7 @@ pub(crate) enum ShellMsg {
     ProgressCommit(f32),
     SidebarScroll(f32),
     LegacyActivate(Target),
+    Page(PageMsg),
 }
 
 /// Display state the shell paint closures and dynamic accessibility nodes read.
@@ -686,6 +688,7 @@ fn player_focus_weights(app: &App) -> HashMap<WidgetId, i32> {
 
 pub(crate) struct ShellUi {
     pub(crate) ui: Ui<ShellMsg>,
+    pages: PageUi,
     model: Rc<RefCell<ShellModel>>,
     last_view: Option<ShellView>,
     rects: HashMap<WidgetId, Rect>,
@@ -1075,6 +1078,9 @@ impl ShellUi {
                 WidgetProps::new().visible(visible).focusable(false),
             );
         }
+        let pages = PageUi::new(app);
+        pages.add_widgets(&mut ui);
+
         // Toast paints last so it stays above the shell chrome.
         {
             let (rect, visible) = initial(ID_TOAST);
@@ -1101,6 +1107,7 @@ impl ShellUi {
         let cover_id = view.cover_id;
         let mut this = Self {
             ui,
+            pages,
             model,
             last_view: None,
             rects,
@@ -1427,6 +1434,8 @@ impl ShellUi {
         let view = self.update_model(app);
         self.update_layout(app, sink);
         self.mark_view_changes(old.as_ref(), &view);
+        let protected_cover = self.cover_id;
+        self.pages.sync(app, &mut self.ui, sink, protected_cover);
         self.sync_proxies(app, sink);
 
         let app_focus = app.keyboard_focus();
@@ -1525,6 +1534,10 @@ impl ShellUi {
 
     pub(crate) fn key(&mut self, key: KeyEvent, sink: &mut WindowHandle<'_>) -> bool {
         self.ui.key(key, sink)
+    }
+
+    pub(crate) fn wheel(&mut self, pos: Point, delta: f32, sink: &mut WindowHandle<'_>) -> bool {
+        self.ui.wheel(pos, delta, sink)
     }
 
     pub(crate) fn apply_a11y(

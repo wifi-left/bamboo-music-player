@@ -20,6 +20,7 @@ mod lyrics_screen;
 mod lyrics_view;
 mod lyrics_window;
 mod overlay_host;
+mod pages;
 mod player_panel;
 mod paint;
 mod shell;
@@ -391,6 +392,8 @@ unsafe extern "system" fn extensions_edit_proc(
 
 /// Posted by the tray/overlay threads to wake the UI thread on demand.
 pub(crate) const WM_APP_WAKE: u32 = WM_APP + 1;
+/// Deferred confirmation for the statistics page reset button.
+pub(crate) const WM_APP_STATS_RESET: u32 = WM_APP + 25;
 
 /// The gamepad just activated a text input; the next native EDIT focus opens
 /// the touch keyboard. Kept as a static (not in `State`) because `SetFocus`
@@ -3562,7 +3565,13 @@ fn handle_forwarded_args(hwnd: HWND, args: &[String]) {
 /// Native tooltip used for queue/library row information. Created once and
 /// driven manually (`TTF_TRACK`), so the tooltip can follow virtual rows.
 fn update_tooltip_hover(hwnd: HWND, state: &mut State) {
-    let row = state.app.hovered_row();
+    let row = state.app.hovered_row().or_else(|| {
+        if !state.app.is_migrated_simple_page() {
+            return None;
+        }
+        let (x, y) = cursor_dip(hwnd, state.app.dpi)?;
+        state.app.simple_hover_row(x, y)
+    });
     let setting = state.app.hovered_setting_row();
     if row == state.tooltip_row && setting == state.tooltip_setting {
         return;
@@ -6100,6 +6109,9 @@ fn apply_shell_message(app: &mut App, hwnd: HWND, msg: ShellMsg) {
         ShellMsg::LegacyActivate(target) => {
             app.activate_target(hwnd, target);
         }
+        ShellMsg::Page(message) => {
+            app.handle_page_message(hwnd, message);
+        }
     }
 }
 
@@ -6682,25 +6694,6 @@ unsafe fn legacy_window_proc(
             let queue_clear = unsafe { state_mut(hwnd) }
                 .map(|state| state.app.take_queue_clear())
                 .unwrap_or(false);
-            let stats_reset = unsafe { state_mut(hwnd) }
-                .map(|state| state.app.take_stats_reset())
-                .unwrap_or(false);
-            if stats_reset {
-                confirm_dialog(
-                    "Bamboo Music Player",
-                    crate::i18n::tr("清除全部播放次数与最近播放记录？\r\n曲库文件不会被删除。"),
-                    MessageIcon::Warning,
-                    move || {
-                        if let Some(state) = unsafe { state_mut(hwnd) } {
-                            state
-                                .app
-                                .core
-                                .handle(crate::core::app::Command::LibraryResetStats);
-                            state.app.invalidate_all(hwnd);
-                        }
-                    },
-                );
-            }
             let export_data = unsafe { state_mut(hwnd) }.and_then(|state| {
                 if !state.app.take_queue_export() {
                     return None;
@@ -7169,6 +7162,26 @@ unsafe fn legacy_window_proc(
             if let Some(state) = unsafe { state_mut(hwnd) } {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as f32;
                 if let Some((x, y)) = cursor_dip(hwnd, state.app.dpi) {
+                    if state.app.is_migrated_simple_page() {
+                        let handled = {
+                            let State { shell, .. } = state;
+                            shell.wheel(bamboo_native_ui::Point::new(x, y), delta, window)
+                        };
+                        if handled {
+                            let _ = unsafe { drive_shell(state, hwnd, window) };
+                            if let Some(state) = unsafe { state_mut(hwnd) } {
+                                let _ = {
+                                    let State { shell, .. } = state;
+                                    shell.pointer_move(
+                                        bamboo_native_ui::Point::new(x, y),
+                                        window,
+                                    )
+                                };
+                                update_tooltip_hover(hwnd, state);
+                            }
+                            return LRESULT(0);
+                        }
+                    }
                     if state.app.layout.sidebar.contains(x, y)
                         && state.app.sidebar_wheel(hwnd, delta)
                     {
@@ -7503,6 +7516,24 @@ unsafe fn legacy_window_proc(
             if !forwarded.is_empty() {
                 handle_forwarded_args(hwnd, &forwarded);
             }
+            LRESULT(0)
+        }
+        WM_APP_STATS_RESET => {
+            confirm_dialog(
+                "Bamboo Music Player",
+                crate::i18n::tr("清除全部播放次数与最近播放记录？
+曲库文件不会被删除。"),
+                MessageIcon::Warning,
+                move || {
+                    if let Some(state) = unsafe { state_mut(hwnd) } {
+                        state
+                            .app
+                            .core
+                            .handle(crate::core::app::Command::LibraryResetStats);
+                        state.app.invalidate_all(hwnd);
+                    }
+                },
+            );
             LRESULT(0)
         }
         WM_APP_PLAYER_ACTION => {

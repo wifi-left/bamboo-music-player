@@ -107,6 +107,30 @@ struct CoverPixels {
 /// the current artwork without letting successive tracks accumulate forever.
 const IMAGE_CACHE_BUDGET: usize = 16 * 1024 * 1024;
 
+/// Resolve the client size, DPI scale and merged dirty rectangles shared by
+/// both paint entry points. Returns `None` for a zero-sized client.
+fn prepare_dirty(
+    hwnd: HWND,
+    rects: &[Rect],
+) -> Option<(Vec<Rect>, f32, f32, i32, i32)> {
+    let mut client = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut client) };
+    let width = (client.right - client.left).max(0);
+    let height = (client.bottom - client.top).max(0);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
+    let dpi = if dpi > 0.0 { dpi } else { 96.0 };
+    let scale = dpi / 96.0;
+    let full = Rect::new(0.0, 0.0, width as f32 / scale, height as f32 / scale);
+    let mut dirty = merge_rects(rects.to_vec(), full);
+    if dirty.is_empty() {
+        dirty.push(full);
+    }
+    Some((dirty, scale, dpi, width, height))
+}
+
 impl Painter {
     pub fn new() -> Result<Self> {
         Ok(Self {
@@ -151,12 +175,6 @@ impl Painter {
         }
     }
 
-    pub fn paint(&mut self, hwnd: HWND, hdc: HDC, app: &App, rects: Vec<Rect>) -> Result<()> {
-        self.paint_layers(hwnd, hdc, &rects, |this, back, dirty, scale, dpi| {
-            this.draw_gdi(back, app, dirty, scale, dpi);
-        })
-    }
-
     /// Paint directly into a caller-owned persistent back buffer. The native
     /// host already keeps one and blits the dirty box, so drawing the dirty
     /// rectangles into its GDI DC preserves partial repaint while removing one
@@ -168,21 +186,9 @@ impl Painter {
         app: &App,
         rects: Vec<Rect>,
     ) -> Result<()> {
-        let mut client = RECT::default();
-        let _ = unsafe { GetClientRect(hwnd, &mut client) };
-        let width = (client.right - client.left).max(0);
-        let height = (client.bottom - client.top).max(0);
-        if width == 0 || height == 0 {
+        let Some((dirty, scale, dpi, _, _)) = prepare_dirty(hwnd, &rects) else {
             return Ok(());
-        }
-        let dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
-        let dpi = if dpi > 0.0 { dpi } else { 96.0 };
-        let scale = dpi / 96.0;
-        let full = Rect::new(0.0, 0.0, width as f32 / scale, height as f32 / scale);
-        let mut dirty = merge_rects(rects, full);
-        if dirty.is_empty() {
-            dirty.push(full);
-        }
+        };
         let saved = unsafe { SaveDC(hdc) };
         unsafe {
             SetBkMode(hdc, TRANSPARENT);
@@ -196,8 +202,8 @@ impl Painter {
 
     /// Generic double-buffered paint pass: `draw` receives the back-buffer DC,
     /// the merged dirty rectangles and the DPI scale. Only the dirty bounding
-    /// box is blitted, exactly like [`Painter::paint`]. Used by the standalone
-    /// lyrics window, which has its own layout.
+    /// box is blitted. Used by the standalone lyrics window, which has its own
+    /// layout.
     pub fn paint_layers<F>(
         &mut self,
         hwnd: HWND,
@@ -208,34 +214,18 @@ impl Painter {
     where
         F: FnMut(&mut Self, HDC, &[Rect], f32, f32),
     {
-        let mut client = RECT::default();
-        let _ = unsafe { GetClientRect(hwnd, &mut client) };
-        let width = (client.right - client.left).max(0) as u32;
-        let height = (client.bottom - client.top).max(0) as u32;
-        if width == 0 || height == 0 {
+        let Some((dirty, scale, dpi, width, height)) = prepare_dirty(hwnd, rects) else {
             return Ok(());
-        }
-        let dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
-        let dpi = if dpi > 0.0 { dpi } else { 96.0 };
-        let scale = dpi / 96.0;
-        let full = Rect::new(0.0, 0.0, width as f32 / scale, height as f32 / scale);
-        let mut dirty = merge_rects(rects.to_vec(), full);
-        if dirty.is_empty() {
-            dirty.push(full);
-        }
+        };
 
         // Union of the dirty rectangles in device pixels; only this box is
         // blitted back to the window.
         let mut bounds: Option<(i32, i32, i32, i32)> = None;
         for rect in &dirty {
-            let left = (rect.left * scale).floor() as i32;
-            let top = (rect.top * scale).floor() as i32;
-            let right = (rect.right * scale).ceil() as i32;
-            let bottom = (rect.bottom * scale).ceil() as i32;
-            let left = left.max(0);
-            let top = top.max(0);
-            let right = right.min(width as i32);
-            let bottom = bottom.min(height as i32);
+            let left = ((rect.left * scale).floor() as i32).max(0);
+            let top = ((rect.top * scale).floor() as i32).max(0);
+            let right = ((rect.right * scale).ceil() as i32).min(width);
+            let bottom = ((rect.bottom * scale).ceil() as i32).min(height);
             if right <= left || bottom <= top {
                 continue;
             }
@@ -250,7 +240,7 @@ impl Painter {
             return Ok(());
         };
 
-        self.ensure_back_buffer(hdc, width as i32, height as i32);
+        self.ensure_back_buffer(hdc, width, height);
         let Some(back) = self.back_dc else {
             return Ok(());
         };

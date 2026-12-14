@@ -182,3 +182,7 @@ The five canonical triage roles use default label strings (`needs-triage`, `need
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` at the root plus `docs/adr/`. See `docs/agents/domain.md`.
+
+### Code review
+
+只跑 Standards 轴，跳过 Spec 轴（用户 2026-12-14 约定）。

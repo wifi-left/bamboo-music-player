@@ -54,11 +54,11 @@ use windows::Win32::Foundation::{
     COLORREF, GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FONT_CHARSET,
+    CreateFontW, CreateSolidBrush, DeleteObject, FONT_CHARSET,
     FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, GetDC, GetMonitorInfoW,
     GetTextMetricsW, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, LOGFONTW,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC,
-    PAINTSTRUCT, ScreenToClient, SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
+    ScreenToClient, SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -106,7 +106,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextW,
     HWND_TOPMOST, HMENU, IDYES, IsIconic, IsWindowVisible, IsZoomed, KillTimer,
     MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MINMAXINFO,
+    MF_SEPARATOR, MF_STRING,
     MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage,
     SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOW, SW_SHOWMAXIMIZED,
@@ -488,7 +488,6 @@ struct State {
     gamepad_interval: u32,
 }
 
-#[derive(Clone)]
 struct Mode {
     self_test: bool,
     bench: Option<f32>,
@@ -835,12 +834,6 @@ struct MainHost {
     outcome: Rc<RefCell<MainOutcome>>,
 }
 
-impl MainHost {
-    fn current_hwnd(&self) -> Option<HWND> {
-        self.hwnd
-    }
-}
-
 fn crate_handles_main_message(message: u32) -> bool {
     matches!(
         message,
@@ -871,7 +864,7 @@ fn crate_handles_main_message(message: u32) -> bool {
 
 impl Host for MainHost {
     fn paint(&mut self, ctx: &mut PaintCtx<'_>) {
-        let Some(hwnd) = self.current_hwnd() else {
+        let Some(hwnd) = self.hwnd else {
             return;
         };
         let Some(state) = (unsafe { state_mut(hwnd) }) else {
@@ -1026,8 +1019,6 @@ impl Host for MainHost {
             } else {
                 restore_window(state, hwnd);
             }
-        }
-        if let Some(state) = unsafe { state_mut(hwnd) } {
             sync_gamepad(state, hwnd);
         }
         unsafe { sync_timer(hwnd) };
@@ -1657,9 +1648,10 @@ fn run() -> windows::core::Result<u8> {
         let _ = InitCommonControlsEx(&common_controls);
     }
 
+    let self_test = mode.self_test;
     let outcome = Rc::new(RefCell::new(MainOutcome::default()));
     let host = MainHost {
-        mode: Some(mode.clone()),
+        mode: Some(mode),
         hwnd: None,
         outcome: outcome.clone(),
     };
@@ -1709,11 +1701,11 @@ fn run() -> windows::core::Result<u8> {
             "bench {seconds:.1}s (wall {wall:.1}s): ticks={ticks}, frames={frames}, avg_paint={avg_paint_us}us, private={private_mb:.1}MB ws={ws_mb:.1}MB"
         );
     }
-    if mode.self_test {
+    if self_test {
         println!("bamboo-music-player self-test: painted={painted}, frames={frames}");
     }
 
-    if mode.self_test && !painted {
+    if self_test && !painted {
         Ok(1)
     } else {
         Ok(0)
@@ -1730,6 +1722,7 @@ unsafe fn take_state(hwnd: HWND) -> Option<Box<State>> {
     if hwnd.0 as isize != MAIN_HWND.load(Ordering::Relaxed) {
         return None;
     }
+    MAIN_HWND.store(0, Ordering::Relaxed);
     let pointer = MAIN_STATE.swap(0, Ordering::Relaxed) as *mut State;
     if pointer.is_null() {
         return None;
@@ -5606,133 +5599,6 @@ unsafe extern "system" fn legacy_window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            let _ = unsafe { BeginPaint(hwnd, &mut ps) };
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                let scale = state.app.dpi / 96.0;
-                let bounds = Rect::new(
-                    ps.rcPaint.left as f32 / scale,
-                    ps.rcPaint.top as f32 / scale,
-                    ps.rcPaint.right as f32 / scale,
-                    ps.rcPaint.bottom as f32 / scale,
-                );
-                let mut rects = state.app.take_dirty();
-                if rects.is_empty() {
-                    rects.push(bounds);
-                }
-                let started = Instant::now();
-                match state.painter.paint(hwnd, ps.hdc, &state.app, rects) {
-                    Ok(()) => state.painted = true,
-                    Err(err) => warn!("paint failed: {err}"),
-                }
-                state.app.record_frame(started.elapsed().as_nanos());
-            }
-            let _ = unsafe { EndPaint(hwnd, &ps) };
-            LRESULT(0)
-        }
-        WM_SHOWWINDOW => {
-            if wparam.0 != 0
-                && let Some(state) = unsafe { state_mut(hwnd) }
-            {
-                restore_window(state, hwnd);
-            }
-            LRESULT(0)
-        }
-        WM_SIZE => {
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                let mut client = RECT::default();
-                let _ = unsafe { GetClientRect(hwnd, &mut client) };
-                let width = (client.right - client.left).max(1) as u32;
-                let height = (client.bottom - client.top).max(1) as u32;
-                let dpi = unsafe { GetDpiForWindow(hwnd) };
-                let dpi = if dpi > 0 { dpi as f32 } else { 96.0 };
-                state.app.set_metrics(width, height, dpi);
-                state.painter.resize(width, height, dpi);
-                sync_lyrics(state, hwnd);
-                sync_panel(state, hwnd);
-                sync_edit_boxes(state, hwnd);
-                state.app.invalidate_all(hwnd);
-                // Restoring from the taskbar while a stale occlusion poll had
-                // marked the iconic window as fully covered: without this the
-                // full invalidation above is dropped and the window stays
-                // blank/stale until the next animation poll.
-                if !state.app.window_visible && !unsafe { IsIconic(hwnd) }.as_bool() {
-                    state.app.restore_visibility(hwnd);
-                }
-            }
-            unsafe { sync_timer(hwnd) };
-            LRESULT(0)
-        }
-        WM_DPICHANGED => {
-            let suggested = unsafe { &*(lparam.0 as *const RECT) };
-            let _ = unsafe {
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    suggested.left,
-                    suggested.top,
-                    suggested.right - suggested.left,
-                    suggested.bottom - suggested.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                state.app.reset_visibility();
-                state.painter.dpi_changed();
-                let dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
-                let dpi = if dpi > 0.0 { dpi } else { 96.0 };
-                            let font = create_edit_font(dpi);
-                unsafe {
-                    for edit in [
-                        state.edit,
-                        state.edit_extensions,
-                        state.edit_number,
-                        state.edit_folder,
-                    ] {
-                        SendMessageW(
-                            edit,
-                            WM_SETFONT,
-                            Some(WPARAM(font.0 as usize)),
-                            Some(LPARAM(1)),
-                        );
-                        set_edit_margins(edit, dpi);
-                    }
-                    let _ = DeleteObject(HGDIOBJ(state.edit_font.0));
-                    let item_height =
-                        (crate::layout::SORT_ITEM_HEIGHT * dpi / 96.0).round() as isize;
-                    SendMessageW(
-                        state.sort_list,
-                        LB_SETITEMHEIGHT,
-                        Some(WPARAM(0)),
-                        Some(LPARAM(item_height)),
-                    );
-                    SendMessageW(
-                        state.sort_list,
-                        WM_SETFONT,
-                        Some(WPARAM(font.0 as usize)),
-                        Some(LPARAM(1)),
-                    );
-                }
-                state.edit_font = font;
-                sync_edit_boxes(state, hwnd);
-                sync_lyrics(state, hwnd);
-                sync_panel(state, hwnd);
-                state.app.invalidate_all(hwnd);
-            }
-            LRESULT(0)
-        }
-        WM_GETMINMAXINFO => {
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                let scale = state.app.dpi / 96.0;
-                let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-                // Also fits 175% DPI laptops with a small work area; the layout
-                // is designed down to 640x460 DIP.
-                info.ptMinTrackSize.x = (640.0 * scale) as i32;
-                info.ptMinTrackSize.y = (460.0 * scale) as i32;
-            }
-            LRESULT(0)
-        }
         WM_DEVICECHANGE => {
             // Only used to notice a controller being plugged in/out; there is
             // no polling timer while no gamepad is connected.
@@ -5747,33 +5613,6 @@ unsafe extern "system" fn legacy_window_proc(
                 return crate::accessibility::return_root(hwnd, wparam, lparam);
             }
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
-        }
-        WM_ACTIVATE => {
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                if wparam.0 == 0 {
-                    // Dropping to the background: the hover target and its
-                    // highlight belong to a window that is no longer active.
-                    state.app.clear_hover(hwnd);
-                    clear_row_tooltip(hwnd, state);
-                } else {
-                    // Back in the foreground. The occlusion poll only runs on
-                    // animation ticks (and up to 20 of them at the unfocused
-                    // 1 s heartbeat), so every cached exposed rectangle is
-                    // stale here: hover paint was being clipped against the
-                    // old z-order for seconds. Reset the cache and repaint
-                    // the whole client in one pass instead.
-                    restore_window(state, hwnd);
-                }
-            }
-            // Focus changes start/stop animations when "pause when unfocused"
-            // is enabled; the timer is restarted without repainting by itself.
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                // Short taps must survive sampling: poll faster while the
-                // player owns the foreground, and back off in the background.
-                sync_gamepad(state, hwnd);
-            }
-            unsafe { sync_timer(hwnd) };
-            LRESULT(0)
         }
         WM_TIMER => {
             match wparam.0 {
@@ -6395,7 +6234,6 @@ unsafe extern "system" fn legacy_window_proc(
             unsafe { sync_timer(hwnd) };
             LRESULT(0)
         }
-        WM_LBUTTONDBLCLK => LRESULT(0),
         WM_LBUTTONUP => {
             let (color_request, bg_pick, font_pick, lyrics_font_pick, large_font_pick, theme_font_pick) =
                 if let Some(state) = unsafe { state_mut(hwnd) } {
@@ -7395,14 +7233,6 @@ unsafe extern "system" fn legacy_window_proc(
             }
             LRESULT(0)
         }
-        WM_CLOSE => {
-            if main_close_allowed(hwnd, bamboo_native_ui::CloseReason::User) {
-                unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
-            } else {
-                LRESULT(0)
-            }
-        }
-        WM_SYSCOMMAND => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u16;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
@@ -7594,12 +7424,6 @@ unsafe extern "system" fn legacy_window_proc(
                 }
             }
             unsafe { sync_timer(hwnd) };
-            LRESULT(0)
-        }
-        WM_ERASEBKGND => LRESULT(1),
-        WM_DESTROY => {
-            unsafe { legacy_cleanup(hwnd) };
-            unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },

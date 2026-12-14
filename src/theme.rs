@@ -12,26 +12,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::config::{ThemeMode, ThemeSettings};
 use windows::Win32::Foundation::COLORREF;
 
-/// Accent presets offered by the settings page. The first entry matches the
-/// historical Bamboo green so existing users keep the same look.
-pub const ACCENT_PRESETS: [(&str, [u8; 3]); 6] = [
-    ("竹绿", [127, 211, 168]),
-    ("海蓝", [104, 140, 255]),
-    ("紫罗兰", [167, 139, 250]),
-    ("珊瑚", [251, 146, 120]),
-    ("琥珀", [245, 190, 90]),
-    ("青碧", [120, 200, 210]),
-];
-
-/// Labels for the segmented accent picker (same order as [`ACCENT_PRESETS`]).
-pub const ACCENT_NAMES: [&str; 6] = ["竹绿", "海蓝", "紫罗兰", "珊瑚", "琥珀", "青碧"];
+pub use bamboo_native_ui::theme::{ACCENT_NAMES, ACCENT_PRESETS};
 
 /// Number of list rows per viewport at each density.
 pub fn density_row_height(settings: &crate::config::ThemeSettings) -> f32 {
-    match settings.list_density {
-        crate::config::ListDensity::Compact => 34.0,
-        crate::config::ListDensity::Comfortable => crate::layout::ROW_HEIGHT,
-        crate::config::ListDensity::Spacious => 48.0,
+    to_crate_theme(settings).row_height()
+}
+
+/// Map the player's persisted theme settings to the shared crate model.
+fn to_crate_theme(theme: &ThemeSettings) -> bamboo_native_ui::ThemeSettings {
+    bamboo_native_ui::ThemeSettings {
+        accent: theme.accent,
+        font_family: theme.font_family.clone(),
+        font_size: theme.font_size,
+        list_density: match theme.list_density {
+            crate::config::ListDensity::Compact => bamboo_native_ui::ListDensity::Compact,
+            crate::config::ListDensity::Comfortable => bamboo_native_ui::ListDensity::Comfortable,
+            crate::config::ListDensity::Spacious => bamboo_native_ui::ListDensity::Spacious,
+        },
     }
 }
 
@@ -74,78 +72,43 @@ pub struct Palette {
 impl Palette {
     /// Build the palette for the current settings. `dark` is the resolved
     /// light/dark decision (`ThemeMode::System` is resolved by the caller).
+    /// The color rules live in the shared crate; this is the `COLORREF`
+    /// projection the GDI shell reads.
     pub fn new(theme: &ThemeSettings, dark: bool) -> Self {
-        let accent = theme.accent;
-        if dark {
-            Self {
-                dark,
-                background: rgb(27, 28, 31),
-                sidebar: rgb(34, 36, 40),
-                player: rgb(37, 39, 43),
-                cover: rgb(48, 51, 56),
-                nav_active: mix(rgb(34, 36, 40), accent, 0.28),
-                accent: rgb3(accent),
-                text: rgb(232, 235, 238),
-                muted: rgb(158, 166, 176),
-                divider: rgb(51, 54, 59),
-                row_selected: mix(rgb(27, 28, 31), accent, 0.17),
-                scroll_track: rgb(41, 43, 48),
-                scroll_thumb: rgb(92, 98, 106),
-                accent_text: lighten(accent, 0.22),
-                search_bg: rgb(22, 23, 26),
-                button_bg: rgb(45, 48, 53),
-                button_hover: rgb(58, 62, 69),
-                button_pressed: mix(rgb(27, 28, 31), accent, 0.33),
-                button_active: mix(rgb(27, 28, 31), accent, 0.24),
-                button_active_hover: mix(rgb(27, 28, 31), accent, 0.38),
-                explicit_border: rgb(70, 75, 83),
-                nav_hover: rgb(40, 43, 48),
-                row_hover: rgb(37, 40, 45),
-                nav_pressed: mix(rgb(27, 28, 31), accent, 0.30),
-                row_pressed: mix(rgb(27, 28, 31), accent, 0.26),
-                scroll_thumb_hover: rgb(126, 134, 144),
-                card: rgb(33, 35, 40),
-                panel: rgb(29, 31, 35),
-                button_disabled: rgb(38, 40, 44),
-                text_disabled: rgb(108, 114, 122),
-                play_button: mix(rgb(27, 28, 31), accent, 0.21),
-                play_hover: mix(rgb(27, 28, 31), accent, 0.33),
-            }
-        } else {
-            Self {
-                dark,
-                background: rgb(244, 245, 247),
-                sidebar: rgb(235, 237, 240),
-                player: rgb(250, 250, 252),
-                cover: rgb(224, 227, 232),
-                nav_active: mix(rgb(235, 237, 240), accent, 0.26),
-                accent: rgb3(accent),
-                text: rgb(32, 35, 40),
-                muted: rgb(98, 106, 116),
-                divider: rgb(206, 210, 217),
-                row_selected: mix(rgb(255, 255, 255), accent, 0.18),
-                scroll_track: rgb(229, 231, 236),
-                scroll_thumb: rgb(168, 175, 184),
-                accent_text: darken(accent, 0.35),
-                search_bg: rgb(255, 255, 255),
-                button_bg: rgb(232, 235, 239),
-                button_hover: rgb(220, 224, 230),
-                button_pressed: mix(rgb(255, 255, 255), accent, 0.34),
-                button_active: mix(rgb(255, 255, 255), accent, 0.24),
-                button_active_hover: mix(rgb(255, 255, 255), accent, 0.36),
-                explicit_border: rgb(196, 201, 209),
-                nav_hover: rgb(226, 230, 235),
-                row_hover: rgb(233, 236, 240),
-                nav_pressed: mix(rgb(255, 255, 255), accent, 0.30),
-                row_pressed: mix(rgb(255, 255, 255), accent, 0.26),
-                scroll_thumb_hover: rgb(120, 128, 138),
-                card: rgb(255, 255, 255),
-                panel: rgb(248, 249, 251),
-                button_disabled: rgb(238, 240, 243),
-                text_disabled: rgb(158, 164, 173),
-                play_button: mix(rgb(255, 255, 255), accent, 0.22),
-                play_hover: mix(rgb(255, 255, 255), accent, 0.34),
-            }
+        let base = bamboo_native_ui::Palette::new(&to_crate_theme(theme), dark);
+        Self {
+            dark: base.dark,
+                background: COLORREF(base.background.to_colorref()),
+                sidebar: COLORREF(base.sidebar.to_colorref()),
+                player: COLORREF(base.player.to_colorref()),
+                cover: COLORREF(base.cover.to_colorref()),
+                nav_active: COLORREF(base.nav_active.to_colorref()),
+                accent: COLORREF(base.accent.to_colorref()),
+                text: COLORREF(base.text.to_colorref()),
+                muted: COLORREF(base.muted.to_colorref()),
+                divider: COLORREF(base.divider.to_colorref()),
+                row_selected: COLORREF(base.row_selected.to_colorref()),
+                scroll_track: COLORREF(base.scroll_track.to_colorref()),
+                scroll_thumb: COLORREF(base.scroll_thumb.to_colorref()),
+                accent_text: COLORREF(base.accent_text.to_colorref()),
+                search_bg: COLORREF(base.search_bg.to_colorref()),
+                button_bg: COLORREF(base.button_bg.to_colorref()),
+                button_hover: COLORREF(base.button_hover.to_colorref()),
+                button_pressed: COLORREF(base.button_pressed.to_colorref()),
+                button_active: COLORREF(base.button_active.to_colorref()),
+                button_active_hover: COLORREF(base.button_active_hover.to_colorref()),
+                explicit_border: COLORREF(base.explicit_border.to_colorref()),
+                nav_hover: COLORREF(base.nav_hover.to_colorref()),
+                row_hover: COLORREF(base.row_hover.to_colorref()),
+                nav_pressed: COLORREF(base.nav_pressed.to_colorref()),
+                row_pressed: COLORREF(base.row_pressed.to_colorref()),
+                scroll_thumb_hover: COLORREF(base.scroll_thumb_hover.to_colorref()),
+                card: COLORREF(base.card.to_colorref()),
+                panel: COLORREF(base.panel.to_colorref()),
+                button_disabled: COLORREF(base.button_disabled.to_colorref()),
+                text_disabled: COLORREF(base.text_disabled.to_colorref()),
+                play_button: COLORREF(base.play_button.to_colorref()),
+                play_hover: COLORREF(base.play_hover.to_colorref()),
         }
     }
 }
@@ -218,47 +181,14 @@ fn read_apps_use_dark() -> Option<bool> {
     status.ok().ok().map(|_| value == 0)
 }
 
-const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
-    COLORREF(((b as u32) << 16) | ((g as u32) << 8) | r as u32)
-}
-
-const fn rgb3(color: [u8; 3]) -> COLORREF {
-    rgb(color[0], color[1], color[2])
-}
-
-/// Tint `base` toward `accent`; `t` in 0..=1.
-fn mix(base: COLORREF, accent: [u8; 3], t: f32) -> COLORREF {
-    let base = base.0;
-    let r = (base & 0xff) as f32;
-    let g = ((base >> 8) & 0xff) as f32;
-    let b = ((base >> 16) & 0xff) as f32;
-    let t = t.clamp(0.0, 1.0);
-    rgb(
-        (r + (accent[0] as f32 - r) * t).round().clamp(0.0, 255.0) as u8,
-        (g + (accent[1] as f32 - g) * t).round().clamp(0.0, 255.0) as u8,
-        (b + (accent[2] as f32 - b) * t).round().clamp(0.0, 255.0) as u8,
-    )
-}
-
-fn lighten(color: [u8; 3], t: f32) -> COLORREF {
-    rgb(
-        (color[0] as f32 + (255.0 - color[0] as f32) * t).round() as u8,
-        (color[1] as f32 + (255.0 - color[1] as f32) * t).round() as u8,
-        (color[2] as f32 + (255.0 - color[2] as f32) * t).round() as u8,
-    )
-}
-
-fn darken(color: [u8; 3], t: f32) -> COLORREF {
-    rgb(
-        (color[0] as f32 * (1.0 - t)).round() as u8,
-        (color[1] as f32 * (1.0 - t)).round() as u8,
-        (color[2] as f32 * (1.0 - t)).round() as u8,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::COLORREF;
+
+    fn colorref(r: u8, g: u8, b: u8) -> COLORREF {
+        COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
+    }
 
     #[test]
     fn accent_presets_include_the_default_green() {
@@ -281,9 +211,12 @@ mod tests {
     }
 
     #[test]
-    fn mix_moves_towards_the_accent() {
-        let tinted = mix(rgb(0, 0, 0), [255, 255, 255], 0.5).0;
-        assert_eq!(tinted & 0xff, 128);
-        assert_eq!((tinted >> 8) & 0xff, 128);
+    fn palette_projects_crate_colors_to_colorref() {
+        let theme = ThemeSettings::default();
+        let base = bamboo_native_ui::Palette::new(&to_crate_theme(&theme), true);
+        let pal = Palette::new(&theme, true);
+        assert_eq!(pal.background, COLORREF(base.background.to_colorref()));
+        assert_eq!(pal.play_hover, COLORREF(base.play_hover.to_colorref()));
+        assert_eq!(pal.text, colorref(232, 235, 238));
     }
 }

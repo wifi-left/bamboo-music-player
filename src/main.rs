@@ -2082,7 +2082,7 @@ fn sync_edit_boxes(state: &mut State, hwnd: HWND) {
             // The edit frame is painted by the parent around the child. A
             // stale exposed-rect cache can leave that thin strip unpainted
             // after a page switch; repaint it unconditionally.
-            state.app.invalidate_force(hwnd, area.inflate(6.0));
+            state.app.invalidate_force(hwnd, area.inflate(6.0, 6.0));
             let (text, cue) = if page == crate::app::Page::Search {
                 (
                     state.app.core.snapshot().online.query.clone(),
@@ -2110,7 +2110,7 @@ fn sync_edit_boxes(state: &mut State, hwnd: HWND) {
         if page_changed {
             state
                 .app
-                .invalidate_force(hwnd, state.app.layout.queue_filter.inflate(6.0));
+                .invalidate_force(hwnd, state.app.layout.queue_filter.inflate(6.0, 6.0));
             let text = state.app.queue_filter_text().to_string();
             set_edit_text(state.edit, &text);
             unsafe {
@@ -2135,7 +2135,7 @@ fn sync_edit_boxes(state: &mut State, hwnd: HWND) {
         if page_changed {
             state
                 .app
-                .invalidate_force(hwnd, state.app.layout.folder_address.inflate(6.0));
+                .invalidate_force(hwnd, state.app.layout.folder_address.inflate(6.0, 6.0));
         }
         let focused = state.app.ui.focused(crate::ui::Input::FolderPath);
         if page_changed || !focused {
@@ -2162,7 +2162,7 @@ fn sync_edit_boxes(state: &mut State, hwnd: HWND) {
         if !was_visible {
             // Entering this tab shows the edit; repaint its frame outside the
             // occlusion cache (same issue as the queue filter strip).
-            state.app.invalidate_force(hwnd, area.inflate(6.0));
+            state.app.invalidate_force(hwnd, area.inflate(6.0, 6.0));
         }
     } else {
         let _ = unsafe { ShowWindow(state.edit_extensions, SW_HIDE) };
@@ -2199,7 +2199,7 @@ fn sync_edit_boxes(state: &mut State, hwnd: HWND) {
     // that region immediately so the closed list leaves no residue even when
     // the main window is idle (no timer running).
     if was_visible && !unsafe { IsWindowVisible(state.sort_list) }.as_bool() {
-        let menu = crate::layout::sort_menu_rect(&state.app.layout).inflate(2.0);
+        let menu = crate::layout::sort_menu_rect(&state.app.layout).inflate(2.0, 2.0);
         state.app.invalidate_force(hwnd, menu);
         repaint_region_now(hwnd, menu, scale);
     }
@@ -3162,8 +3162,8 @@ fn poll_overlay_actions(state: &mut State, hwnd: HWND) {
         state.app.set_page(crate::app::Page::Settings);
         state.app.invalidate_all(hwnd);
     }
-    state.app.invalidate(hwnd, state.app.layout.desktop_lyrics.inflate(2.0));
-    state.app.invalidate(hwnd, state.app.layout.mini_player.inflate(2.0));
+    state.app.invalidate(hwnd, state.app.layout.desktop_lyrics.inflate(2.0, 2.0));
+    state.app.invalidate(hwnd, state.app.layout.mini_player.inflate(2.0, 2.0));
     state.app.core.flush_settings();
     sync_panel(state, hwnd);
     sync_tray(state);
@@ -5987,7 +5987,7 @@ unsafe extern "system" fn legacy_window_proc(
                 hide_row_tooltip(hwnd, state);
                 let (x, y) = message_point(lparam, state.app.dpi);
                 let over_sort = state.app.page == crate::app::Page::Library
-                    && state.app.layout.sort.inflate(2.0).contains(x, y);
+                    && state.app.layout.sort.inflate(2.0, 2.0).contains(x, y);
                 state.app.on_press(hwnd, x, y);
                 if over_sort {
                     let open = !state.app.sort_menu_open;
@@ -6735,7 +6735,7 @@ unsafe extern "system" fn legacy_window_proc(
                     state.app.reset_list_scroll(hwnd);
                     state.app.invalidate(hwnd, state.app.layout.header);
                     state.app
-                        .invalidate(hwnd, state.app.layout.online_queue_all.inflate(2.0));
+                        .invalidate(hwnd, state.app.layout.online_queue_all.inflate(2.0, 2.0));
                 } else {
                     state
                         .app
@@ -7324,7 +7324,7 @@ unsafe extern "system" fn legacy_window_proc(
                             // "打开链接" vs "全部入队" depends on the text.
                             state.app.invalidate(
                                 hwnd,
-                                state.app.layout.online_queue_all.inflate(2.0),
+                                state.app.layout.online_queue_all.inflate(2.0, 2.0),
                             );
                             let _ = unsafe { SetTimer(Some(hwnd), SEARCH_TIMER, 350, None) };
                         } else {

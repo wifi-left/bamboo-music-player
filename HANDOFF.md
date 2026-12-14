@@ -15,9 +15,11 @@
   gitlink 已本地更新到该提交，但 native-ui 提交**暂不 push**，交付时由用户
   决定。
 - 已完成：票据 01（基线记录与 `bamboo-native-ui` path 依赖接入，默认 `gdi`
-  feature）与票据 02（主窗口混合宿主接管：`WindowBuilder`/`Host`/`EventLoop`
+  feature）、票据 02（主窗口混合宿主接管：`WindowBuilder`/`Host`/`EventLoop`
   接管主窗口与消息循环，旧窗口过程经 `message_hook` 托管，旧绘制经
-  `raw_gdi_dc` + `Painter::paint_into` 直接画进 crate 后缓冲）。
+  `raw_gdi_dc` + `Painter::paint_into` 直接画进 crate 后缓冲）与票据 06
+  （几何使用 crate `Rect`，292 处 `inflate` 改双参；调色板由 crate
+  `Palette` 派生后投影为 `COLORREF`，删除重复颜色运算）。
   - 基线（2026-12-14，加依赖前）：`cargo build` 0 warning；`cargo test`
     273 passed / 0 failed / 6 ignored；`--self-test` painted=true, frames=3；
     `--bench 3` ticks=124 frames=124 avg_paint=616us private=18.1MB ws=40.9MB。

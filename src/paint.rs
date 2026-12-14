@@ -732,7 +732,7 @@ impl Painter {
 
     fn draw_visualizer(&mut self, hdc: HDC, app: &App, dirty: &[Rect], scale: f32, dpi: f32) {
         let area = app.layout.visualizer;
-        if !hits(area.inflate(1.0), dirty) {
+        if !hits(area.inflate(1.0, 1.0), dirty) {
             return;
         }
         self.fill(hdc, area, self.pal.panel, scale);
@@ -813,7 +813,7 @@ impl Painter {
             return;
         };
         let area = app.toast_rect();
-        if !hits(area.inflate(2.0), dirty) {
+        if !hits(area.inflate(2.0, 2.0), dirty) {
             return;
         }
         self.fill(hdc, area, self.pal.card, scale);
@@ -877,7 +877,7 @@ impl Painter {
         }
         for index in 0..layout.nav.len() {
             let item = app.nav_rect(index);
-            if !viewport.intersects(item) || !hits(item.inflate(2.0), dirty) {
+            if !viewport.intersects(item) || !hits(item.inflate(2.0, 2.0), dirty) {
                 continue;
             }
             let page = Page::ALL[index];
@@ -917,7 +917,7 @@ impl Painter {
 
         let bar = layout.nav_scrollbar;
         let max = app.sidebar_max_scroll();
-        if bar.width() > 0.0 && max > 0.5 && hits(bar.inflate(2.0), dirty) {
+        if bar.width() > 0.0 && max > 0.5 && hits(bar.inflate(2.0, 2.0), dirty) {
             self.fill(hdc, bar, self.pal.scroll_track, scale);
             let view = viewport.height();
             let content = layout.nav_content_height;
@@ -1075,7 +1075,7 @@ impl Painter {
 
         let controls = layout::library_controls(&layout);
         let page_sort = app.page_sort_rect();
-        if app.page == Page::Smart && hits(page_sort.inflate(2.0), dirty) {
+        if app.page == Page::Smart && hits(page_sort.inflate(2.0, 2.0), dirty) {
             let snapshot = app.core.snapshot();
             self.button(
                 hdc,
@@ -1086,7 +1086,7 @@ impl Painter {
                 app.button_state(Target::SmartKind, false),
             );
         }
-        if app.page == Page::Duplicates && hits(page_sort.inflate(2.0), dirty) {
+        if app.page == Page::Duplicates && hits(page_sort.inflate(2.0, 2.0), dirty) {
             let snapshot = app.core.snapshot();
             let mode = match snapshot.library_duplicate_mode {
                 crate::config::DedupeMode::Metadata => "元数据",
@@ -1205,8 +1205,8 @@ impl Painter {
             );
         }
         if app.page == Page::Library
-            && (hits(layout.library_queue_all.inflate(2.0), dirty)
-                || hits(layout.library_check_missing.inflate(2.0), dirty)
+            && (hits(layout.library_queue_all.inflate(2.0, 2.0), dirty)
+                || hits(layout.library_check_missing.inflate(2.0, 2.0), dirty)
                 || hits(layout.header, dirty))
         {
             if app.library_can_queue_all() {
@@ -1246,7 +1246,7 @@ impl Painter {
             layout.header.right + 4.0,
             layout.queue_import.bottom + 4.0,
         );
-        if app.page == Page::Queue && hits(layout.queue_filter.inflate(2.0), dirty) {
+        if app.page == Page::Queue && hits(layout.queue_filter.inflate(2.0, 2.0), dirty) {
             let border = if app.ui.focused(Input::Search) {
                 self.pal.accent
             } else {
@@ -1285,7 +1285,7 @@ impl Painter {
                 );
             }
         }
-        if app.page == Page::Discover && hits(layout.discover_refresh.inflate(2.0), dirty) {
+        if app.page == Page::Discover && hits(layout.discover_refresh.inflate(2.0, 2.0), dirty) {
             self.button(
                 hdc,
                 layout.discover_refresh,
@@ -1296,7 +1296,7 @@ impl Painter {
             );
         }
         if app.page == Page::Folders {
-            if hits(layout.folder_back.inflate(2.0), dirty) {
+            if hits(layout.folder_back.inflate(2.0, 2.0), dirty) {
                 if app.folder_can_go_back() {
                     self.button(
                         hdc,
@@ -1310,7 +1310,7 @@ impl Painter {
                     self.button_disabled(hdc, layout.folder_back, "后退", scale, dpi);
                 }
             }
-            if hits(layout.folder_forward.inflate(2.0), dirty) {
+            if hits(layout.folder_forward.inflate(2.0, 2.0), dirty) {
                 if app.folder_can_go_forward() {
                     self.button(
                         hdc,
@@ -1330,11 +1330,11 @@ impl Painter {
                 (layout.folder_play_all, "播放全部", Target::FolderPlayAll),
                 (layout.folder_queue_all, "加入队列", Target::FolderQueueAll),
             ] {
-                if hits(rect.inflate(2.0), dirty) {
+                if hits(rect.inflate(2.0, 2.0), dirty) {
                     self.button(hdc, rect, label, scale, dpi, app.button_state(target, false));
                 }
             }
-            if hits(layout.folder_address.inflate(2.0), dirty) {
+            if hits(layout.folder_address.inflate(2.0, 2.0), dirty) {
                 let border = if app.ui.focused(Input::FolderPath) {
                     self.pal.accent
                 } else {
@@ -1637,7 +1637,7 @@ impl Painter {
             }
         }
         if let Some(line) = app.queue_drag_indicator()
-            && hits(line.inflate(2.0), dirty)
+            && hits(line.inflate(2.0, 2.0), dirty)
         {
             self.fill(hdc, line, self.pal.accent, scale);
         }
@@ -1798,7 +1798,7 @@ impl Painter {
 
     fn draw_downloads(&mut self, hdc: HDC, app: &App, dirty: &[Rect], scale: f32, dpi: f32) {
         let layout = app.layout;
-        if hits(layout.download_clean_part.inflate(2.0), dirty) {
+        if hits(layout.download_clean_part.inflate(2.0, 2.0), dirty) {
             self.button(
                 hdc,
                 layout.download_clean_part,
@@ -1808,7 +1808,7 @@ impl Painter {
                 app.button_state(Target::DownloadsCleanPart, false),
             );
         }
-        if hits(layout.download_clear_finished.inflate(2.0), dirty) {
+        if hits(layout.download_clear_finished.inflate(2.0, 2.0), dirty) {
             let finished = app
                 .core
                 .snapshot()
@@ -2237,7 +2237,7 @@ impl Painter {
                     );
                 }
             }
-            if hits(layout.card_buttons[0].inflate(2.0), dirty) {
+            if hits(layout.card_buttons[0].inflate(2.0, 2.0), dirty) {
                 let label = if app.is_playing() { "暂停" } else { "播放" };
                 self.button(
                     hdc,
@@ -2248,7 +2248,7 @@ impl Painter {
                     app.button_state(Target::CardPlay, app.is_playing()),
                 );
             }
-            if hits(layout.card_buttons[1].inflate(2.0), dirty) {
+            if hits(layout.card_buttons[1].inflate(2.0, 2.0), dirty) {
                 self.button(
                     hdc,
                     layout.card_buttons[1],
@@ -2345,7 +2345,7 @@ impl Painter {
         ];
         for (index, label) in labels.iter().enumerate() {
             let area = layout.lyric_buttons[index];
-            if !hits(area.inflate(2.0), dirty) {
+            if !hits(area.inflate(2.0, 2.0), dirty) {
                 continue;
             }
             match targets[index] {
@@ -2393,7 +2393,7 @@ impl Painter {
             tabs_area.right = tabs_area.right.max(tab.right);
             tabs_area.bottom = tabs_area.bottom.max(tab.bottom);
         }
-        if hits(tabs_area.inflate(2.0), dirty) {
+        if hits(tabs_area.inflate(2.0, 2.0), dirty) {
             for (index, tab) in crate::app::SettingsTab::ALL.iter().enumerate() {
                 let rect = settings.tabs[index];
                 self.button(
@@ -2487,7 +2487,7 @@ impl Painter {
                 dpi,
             );
         }
-        if hits(settings.ext_edit.inflate(2.0), dirty) {
+        if hits(settings.ext_edit.inflate(2.0, 2.0), dirty) {
             let border = if app.ui.focused(Input::Extensions) {
                 self.pal.accent
             } else {
@@ -2569,7 +2569,7 @@ impl Painter {
             );
         }
 
-        if folders.is_empty() && hits(title_rect.inflate(4.0), dirty) {
+        if folders.is_empty() && hits(title_rect.inflate(4.0, 4.0), dirty) {
             self.text(
                 hdc,
                 FontKind::Small,
@@ -2707,7 +2707,7 @@ impl Painter {
                         // Frame behind the native numeric EDIT.
                         self.frame(
                             hdc,
-                            value.inflate(1.0),
+                            value.inflate(1.0, 1.0),
                             self.pal.accent,
                             self.pal.search_bg,
                             scale,
@@ -2850,7 +2850,7 @@ impl Painter {
         let settings = layout::settings(&app.layout);
         let bar = settings.scrollbar;
         let max = app.settings_max_scroll();
-        if max <= 0.5 || !hits(bar.inflate(2.0), dirty) {
+        if max <= 0.5 || !hits(bar.inflate(2.0, 2.0), dirty) {
             return;
         }
         self.fill(hdc, bar, self.pal.scroll_track, scale);
@@ -2954,7 +2954,7 @@ impl Painter {
         };
         for (index, (label, value)) in values.iter().enumerate() {
             let card = stats_layout.summary[index];
-            if !hits(card.inflate(1.0), dirty) {
+            if !hits(card.inflate(1.0, 1.0), dirty) {
                 continue;
             }
             self.fill(hdc, card, self.pal.card, scale);
@@ -2981,7 +2981,7 @@ impl Painter {
         }
 
         // Recently played (clickable: plays the row).
-        if hits(stats_layout.recent_header.inflate(2.0), dirty) {
+        if hits(stats_layout.recent_header.inflate(2.0, 2.0), dirty) {
             self.text(
                 hdc,
                 FontKind::Body,
@@ -3019,7 +3019,7 @@ impl Painter {
                 stats_layout.recent.right - 4.0,
                 top + row_height - 2.0,
             );
-            if !hits(row.inflate(1.0), dirty) {
+            if !hits(row.inflate(1.0, 1.0), dirty) {
                 continue;
             }
             if app.ui.hovered(Target::StatsRecent(index)) {
@@ -3074,7 +3074,7 @@ impl Painter {
         }
 
         // Artist leaderboard.
-        if hits(stats_layout.artists_header.inflate(2.0), dirty) {
+        if hits(stats_layout.artists_header.inflate(2.0, 2.0), dirty) {
             self.text(
                 hdc,
                 FontKind::Body,
@@ -3135,7 +3135,7 @@ impl Painter {
         }
 
         // Track leaderboard.
-        if hits(stats_layout.tracks_header.inflate(2.0), dirty) {
+        if hits(stats_layout.tracks_header.inflate(2.0, 2.0), dirty) {
             self.text(
                 hdc,
                 FontKind::Body,
@@ -3333,7 +3333,7 @@ impl Painter {
             app.button_state(Target::Prev, false),
             false,
         );
-        if hits(layout.play.inflate(6.0), dirty) {
+        if hits(layout.play.inflate(6.0, 6.0), dirty) {
             let state = app.button_state(Target::Play, false);
             let background = match state {
                 ButtonState::Pressed => self.pal.button_pressed,
@@ -3454,7 +3454,7 @@ impl Painter {
                 app.mini_player_open(),
             );
         }
-        if layout.desktop_lyrics.width() > 0.0 && hits(layout.desktop_lyrics.inflate(2.0), dirty) {
+        if layout.desktop_lyrics.width() > 0.0 && hits(layout.desktop_lyrics.inflate(2.0, 2.0), dirty) {
             let state = app.button_state(Target::DesktopLyrics, app.desktop_lyrics_open());
             if state != ButtonState::Normal {
                 self.fill(
@@ -4127,7 +4127,7 @@ fn merge_rects(rects: Vec<Rect>, full: Rect) -> Vec<Rect> {
         changed = false;
         'outer: for i in 0..merged.len() {
             for j in (i + 1)..merged.len() {
-                if merged[i].inflate(2.0).intersects(merged[j]) {
+                if merged[i].inflate(2.0, 2.0).intersects(merged[j]) {
                     merged[i] = union(merged[i], merged[j]);
                     merged.remove(j);
                     changed = true;

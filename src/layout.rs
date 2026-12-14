@@ -9,7 +9,6 @@ use crate::player_panel::{PANEL_BASE_HEIGHT, PANEL_EXTRAS_HEIGHT, PANEL_WIDTH};
 pub const SIDEBAR_WIDTH: f32 = 216.0;
 pub const PLAYER_HEIGHT: f32 = 92.0;
 pub const HEADER_HEIGHT: f32 = 64.0;
-pub const ROW_HEIGHT: f32 = 40.0;
 /// Height of the library pager bar (prev / page label / next / per-page).
 pub const PAGER_HEIGHT: f32 = 46.0;
 const PAGE_LABEL_WIDTH: f32 = 140.0;
@@ -20,56 +19,7 @@ pub const VISUALIZER_HEIGHT: f32 = 64.0;
 /// Order: 选择歌词 / 独立窗口 / 大歌词 / 编辑 / 刷新.
 pub const LYRIC_BUTTON_COUNT: usize = 5;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Rect {
-    pub left: f32,
-    pub top: f32,
-    pub right: f32,
-    pub bottom: f32,
-}
-
-impl Rect {
-    pub const fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
-        Self {
-            left,
-            top,
-            right,
-            bottom,
-        }
-    }
-
-    pub fn width(self) -> f32 {
-        (self.right - self.left).max(0.0)
-    }
-
-    pub fn height(self) -> f32 {
-        (self.bottom - self.top).max(0.0)
-    }
-
-    pub fn contains(self, x: f32, y: f32) -> bool {
-        x >= self.left && x < self.right && y >= self.top && y < self.bottom
-    }
-
-    pub fn intersects(self, other: Rect) -> bool {
-        self.left < other.right
-            && other.left < self.right
-            && self.top < other.bottom
-            && other.top < self.bottom
-    }
-
-    pub fn inset(self, dx: f32, dy: f32) -> Self {
-        Self::new(
-            self.left + dx,
-            self.top + dy,
-            self.right - dx,
-            self.bottom - dy,
-        )
-    }
-
-    pub fn inflate(self, amount: f32) -> Self {
-        self.inset(-amount, -amount)
-    }
-}
+pub use bamboo_native_ui::geometry::Rect;
 
 #[derive(Clone, Copy)]
 pub struct Layout {
@@ -926,7 +876,7 @@ pub fn compute_with(width: f32, height: f32, big_lyrics: bool, visualizer_visibl
     };
     let _ = right;
     let volume_hit = if volume_slider.width() > 0.0 {
-        volume_slider.inflate(8.0)
+        volume_slider.inflate(8.0, 8.0)
     } else {
         Rect::default()
     };
@@ -937,7 +887,7 @@ pub fn compute_with(width: f32, height: f32, big_lyrics: bool, visualizer_visibl
         width - 78.0,
         player.top + 78.0,
     );
-    let progress_hit = progress.inflate(10.0);
+    let progress_hit = progress.inflate(10.0, 10.0);
     let time_left = Rect::new(18.0, player.top + 64.0, 70.0, player.top + 84.0);
     let time_right = Rect::new(width - 70.0, player.top + 64.0, width - 18.0, player.top + 84.0);
 

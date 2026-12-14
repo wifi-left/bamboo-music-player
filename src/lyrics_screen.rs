@@ -180,7 +180,7 @@ pub fn compute(width: f32, height: f32) -> ScreenLayout {
         footer_top + 18.0,
     );
     let progress = Rect::new(pad, footer_top + 26.0, width - pad, footer_top + 30.0);
-    let progress_hit = progress.inflate(10.0);
+    let progress_hit = progress.inflate(10.0, 10.0);
 
     let row_center = footer_top + 66.0;
     let center = width * 0.5;
@@ -458,10 +458,10 @@ impl Screen {
             self.invalidate(hwnd, left);
         }
         if playing != self.data.playing {
-            self.invalidate(hwnd, self.layout.play.inflate(8.0));
+            self.invalidate(hwnd, self.layout.play.inflate(8.0, 8.0));
         }
         if windowed != self.data.windowed {
-            self.invalidate(hwnd, self.layout.fullscreen.inflate(8.0));
+            self.invalidate(hwnd, self.layout.fullscreen.inflate(8.0, 8.0));
         }
         if (duration - self.data.duration).abs() > 0.01 {
             self.invalidate(hwnd, self.layout.time_right);
@@ -739,22 +739,22 @@ impl Screen {
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<Button> {
-        if self.layout.close.inflate(6.0).contains(x, y) {
+        if self.layout.close.inflate(6.0, 6.0).contains(x, y) {
             return Some(Button::Close);
         }
-        if self.layout.fullscreen.inflate(6.0).contains(x, y) {
+        if self.layout.fullscreen.inflate(6.0, 6.0).contains(x, y) {
             return Some(Button::Fullscreen);
         }
         if !self.style.show_footer {
             return None;
         }
-        if self.layout.prev.inflate(6.0).contains(x, y) {
+        if self.layout.prev.inflate(6.0, 6.0).contains(x, y) {
             return Some(Button::Prev);
         }
-        if self.layout.play.inflate(6.0).contains(x, y) {
+        if self.layout.play.inflate(6.0, 6.0).contains(x, y) {
             return Some(Button::Play);
         }
-        if self.layout.next.inflate(6.0).contains(x, y) {
+        if self.layout.next.inflate(6.0, 6.0).contains(x, y) {
             return Some(Button::Next);
         }
         if self.layout.progress_hit.contains(x, y) {
@@ -768,11 +768,11 @@ impl Screen {
             return;
         }
         if let Some(old) = self.hover {
-            self.invalidate(hwnd, self.button_rect(old).inflate(8.0));
+            self.invalidate(hwnd, self.button_rect(old).inflate(8.0, 8.0));
         }
         self.hover = hover;
         if let Some(new) = hover {
-            self.invalidate(hwnd, self.button_rect(new).inflate(8.0));
+            self.invalidate(hwnd, self.button_rect(new).inflate(8.0, 8.0));
         }
     }
 
@@ -781,11 +781,11 @@ impl Screen {
             return;
         }
         if let Some(old) = self.pressed {
-            self.invalidate(hwnd, self.button_rect(old).inflate(8.0));
+            self.invalidate(hwnd, self.button_rect(old).inflate(8.0, 8.0));
         }
         self.pressed = pressed;
         if let Some(new) = pressed {
-            self.invalidate(hwnd, self.button_rect(new).inflate(8.0));
+            self.invalidate(hwnd, self.button_rect(new).inflate(8.0, 8.0));
         }
     }
 
@@ -842,7 +842,7 @@ impl Screen {
             Some(Button::Progress) => {
                 // Only the 4 DIP bar starts a drag; the padded area above and
                 // below is hover-only, so a press there cannot seek-spam.
-                if self.layout.progress.inflate(6.0).contains(x, y) {
+                if self.layout.progress.inflate(6.0, 6.0).contains(x, y) {
                     self.dragging_progress = true;
                     self.drag_preview = self.seek_secs_at(x);
                     self.invalidate(hwnd, self.layout.progress_hit);
@@ -931,7 +931,7 @@ fn draw_icon(
     if hover || pressed {
         painter.fill(
             hdc,
-            area.inflate(7.0),
+            area.inflate(7.0, 7.0),
             if pressed { style.icon_press } else { style.icon_bg },
             scale,
         );

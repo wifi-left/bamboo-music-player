@@ -2123,7 +2123,7 @@ impl App {
     pub fn set_sort_menu_open(&mut self, hwnd: HWND, open: bool) {
         if self.sort_menu_open != open {
             self.sort_menu_open = open;
-            self.invalidate(hwnd, self.layout.sort.inflate(2.0));
+            self.invalidate(hwnd, self.layout.sort.inflate(2.0, 2.0));
         }
     }
 
@@ -5020,7 +5020,7 @@ impl App {
         self.external_drag_index = None;
         self.external_drag_over_queue = false;
         self.invalidate(hwnd, self.layout.header);
-        self.invalidate(hwnd, self.nav_rect(1).inflate(2.0));
+        self.invalidate(hwnd, self.nav_rect(1).inflate(2.0, 2.0));
         self.invalidate(hwnd, self.list_area());
     }
 
@@ -5033,7 +5033,7 @@ impl App {
         if self.page == Page::Queue && self.list_area().contains(x, y) {
             over_queue = true;
             index = Some(self.row_at(y).min(self.row_count()));
-        } else if self.nav_rect(1).inflate(2.0).contains(x, y) {
+        } else if self.nav_rect(1).inflate(2.0, 2.0).contains(x, y) {
             over_queue = true;
         }
         if over_queue != self.external_drag_over_queue
@@ -5042,7 +5042,7 @@ impl App {
             self.external_drag_over_queue = over_queue;
             self.external_drag_index = index;
             self.invalidate(hwnd, self.layout.header);
-            self.invalidate(hwnd, self.nav_rect(1).inflate(2.0));
+            self.invalidate(hwnd, self.nav_rect(1).inflate(2.0, 2.0));
             self.invalidate(hwnd, self.list_area());
             self.invalidate(hwnd, self.scrollbar_rect());
         }
@@ -5057,7 +5057,7 @@ impl App {
         self.external_drag_index = None;
         self.external_drag_over_queue = false;
         self.invalidate(hwnd, self.layout.header);
-        self.invalidate(hwnd, self.nav_rect(1).inflate(2.0));
+        self.invalidate(hwnd, self.nav_rect(1).inflate(2.0, 2.0));
         self.invalidate(hwnd, self.list_area());
         self.invalidate(hwnd, self.scrollbar_rect());
     }
@@ -5071,7 +5071,7 @@ impl App {
         self.external_drag_count = 0;
         self.external_drag_over_queue = false;
         self.invalidate(hwnd, self.layout.header);
-        self.invalidate(hwnd, self.nav_rect(1).inflate(2.0));
+        self.invalidate(hwnd, self.nav_rect(1).inflate(2.0, 2.0));
         self.invalidate(hwnd, self.list_area());
         self.invalidate(hwnd, self.scrollbar_rect());
         if !over_queue || self.page != Page::Queue {
@@ -5795,9 +5795,9 @@ impl App {
             expires: Instant::now() + TOAST_DURATION,
         });
         if let Some(old) = old {
-            self.invalidate(hwnd, old.inflate(2.0));
+            self.invalidate(hwnd, old.inflate(2.0, 2.0));
         }
-        self.invalidate(hwnd, self.toast_rect().inflate(2.0));
+        self.invalidate(hwnd, self.toast_rect().inflate(2.0, 2.0));
     }
 
     fn expire_toast(&mut self, hwnd: HWND) {
@@ -5808,7 +5808,7 @@ impl App {
         if expired {
             let rect = self.toast_rect();
             self.toast = None;
-            self.invalidate(hwnd, rect.inflate(2.0));
+            self.invalidate(hwnd, rect.inflate(2.0, 2.0));
         }
     }
 
@@ -5873,7 +5873,7 @@ impl App {
             // Waveform mode draws the raw samples; the bars are unused but
             // keep a stable length so switching modes does not flicker.
         }
-        self.invalidate(hwnd, rect.inflate(2.0));
+        self.invalidate(hwnd, rect.inflate(2.0, 2.0));
     }
 
     pub fn tick(&mut self, hwnd: HWND) {
@@ -5899,9 +5899,9 @@ impl App {
             self.last_tick = Some(now);
         }
         if before.playing != after.playing || before.state != after.state {
-            self.invalidate(hwnd, self.layout.play.inflate(6.0));
+            self.invalidate(hwnd, self.layout.play.inflate(6.0, 6.0));
             // The card's primary action changes between 播放 and 暂停.
-            self.invalidate(hwnd, self.layout.card_buttons[0].inflate(2.0));
+            self.invalidate(hwnd, self.layout.card_buttons[0].inflate(2.0, 2.0));
             self.last_tick = Some(now);
         }
         if (before.duration - after.duration).abs() > 0.01 {
@@ -5910,13 +5910,13 @@ impl App {
         }
         if (before.volume - after.volume).abs() > 0.001 || before.muted != after.muted {
             self.invalidate(hwnd, self.layout.volume_hit);
-            self.invalidate(hwnd, self.layout.mute.inflate(2.0));
+            self.invalidate(hwnd, self.layout.mute.inflate(2.0, 2.0));
         }
         if before.shuffle != after.shuffle {
-            self.invalidate(hwnd, self.layout.shuffle.inflate(2.0));
+            self.invalidate(hwnd, self.layout.shuffle.inflate(2.0, 2.0));
         }
         if before.repeat != after.repeat {
-            self.invalidate(hwnd, self.layout.repeat.inflate(2.0));
+            self.invalidate(hwnd, self.layout.repeat.inflate(2.0, 2.0));
         }
         if before.lyrics_rev != after.lyrics_rev || before.lyrics_line != after.lyrics_line {
             // The list itself is a child window; the parent only owns the
@@ -5972,9 +5972,9 @@ impl App {
             self.request_visible_covers();
         }
         if before.cover_rev != after.cover_rev {
-            self.invalidate(hwnd, self.layout.cover.inflate(1.0));
+            self.invalidate(hwnd, self.layout.cover.inflate(1.0, 1.0));
             if self.page == Page::NowPlaying && self.layout.card_cover.width() > 0.0 {
-                self.invalidate(hwnd, self.layout.card_cover.inflate(1.0));
+                self.invalidate(hwnd, self.layout.card_cover.inflate(1.0, 1.0));
             }
             // The blurred-cover backdrop is built from the current cover; when
             // the decode finishes after the page was painted, the whole
@@ -6018,7 +6018,7 @@ impl App {
         {
             let settings = layout::settings(&self.layout);
             let row = layout::setting_row(&settings, index);
-            self.invalidate(hwnd, row.inflate(2.0));
+            self.invalidate(hwnd, row.inflate(2.0, 2.0));
         }
         if before.queue_rev != after.queue_rev {
             self.rebuild_queue_view();
@@ -6037,10 +6037,10 @@ impl App {
                 self.ui.set_hover(None);
                 self.scroll = self.scroll.clamp(0.0, self.max_scroll());
                 self.invalidate(hwnd, self.layout.header);
-                self.invalidate(hwnd, self.layout.online_search.inflate(2.0));
-                self.invalidate(hwnd, self.layout.online_kind.inflate(2.0));
-                self.invalidate(hwnd, self.layout.online_queue_all.inflate(2.0));
-                self.invalidate(hwnd, self.layout.online_random.inflate(2.0));
+                self.invalidate(hwnd, self.layout.online_search.inflate(2.0, 2.0));
+                self.invalidate(hwnd, self.layout.online_kind.inflate(2.0, 2.0));
+                self.invalidate(hwnd, self.layout.online_queue_all.inflate(2.0, 2.0));
+                self.invalidate(hwnd, self.layout.online_random.inflate(2.0, 2.0));
                 self.invalidate(hwnd, self.list_area());
                 self.invalidate(hwnd, self.scrollbar_rect());
                 self.invalidate(hwnd, self.layout.library_pager);
@@ -6269,7 +6269,7 @@ impl App {
     fn hit_target(&self, x: f32, y: f32) -> Option<Target> {
         if self.layout.nav_scrollbar.width() > 0.0
             && self.sidebar_max_scroll() > 0.5
-            && self.layout.nav_scrollbar.inflate(3.0).contains(x, y)
+            && self.layout.nav_scrollbar.inflate(3.0, 3.0).contains(x, y)
         {
             return Some(Target::SidebarScrollbar);
         }
@@ -6281,10 +6281,10 @@ impl App {
         }
         if self.page == Page::Statistics {
             let stats = layout::statistics(&self.layout);
-            if stats.refresh.inflate(2.0).contains(x, y) {
+            if stats.refresh.inflate(2.0, 2.0).contains(x, y) {
                 return Some(Target::StatsRefresh);
             }
-            if stats.reset.inflate(2.0).contains(x, y) {
+            if stats.reset.inflate(2.0, 2.0).contains(x, y) {
                 return Some(Target::StatsReset);
             }
             if stats.recent.contains(x, y) {
@@ -6294,7 +6294,7 @@ impl App {
                 }
             }
         }
-        if self.layout.play.inflate(6.0).contains(x, y) {
+        if self.layout.play.inflate(6.0, 6.0).contains(x, y) {
             return Some(Target::Play);
         }
         if self.layout.prev.contains(x, y) {
@@ -6303,73 +6303,73 @@ impl App {
         if self.layout.next.contains(x, y) {
             return Some(Target::Next);
         }
-        if self.layout.shuffle.inflate(2.0).contains(x, y) {
+        if self.layout.shuffle.inflate(2.0, 2.0).contains(x, y) {
             return Some(Target::Shuffle);
         }
-        if self.layout.repeat.inflate(2.0).contains(x, y) {
+        if self.layout.repeat.inflate(2.0, 2.0).contains(x, y) {
             return Some(Target::Repeat);
         }
         if self.layout.volume_hit.width() > 0.0 && self.layout.volume_hit.contains(x, y) {
             return Some(Target::Volume);
         }
-        if self.layout.mute.inflate(2.0).contains(x, y) {
+        if self.layout.mute.inflate(2.0, 2.0).contains(x, y) {
             return Some(Target::Mute);
         }
-        if self.layout.player_settings.inflate(2.0).contains(x, y) {
+        if self.layout.player_settings.inflate(2.0, 2.0).contains(x, y) {
             return Some(Target::PlaySettings);
         }
         if self.layout.mini_player.width() > 0.0
-            && self.layout.mini_player.inflate(2.0).contains(x, y)
+            && self.layout.mini_player.inflate(2.0, 2.0).contains(x, y)
         {
             return Some(Target::MiniPlayer);
         }
         if self.layout.desktop_lyrics.width() > 0.0
-            && self.layout.desktop_lyrics.inflate(2.0).contains(x, y)
+            && self.layout.desktop_lyrics.inflate(2.0, 2.0).contains(x, y)
         {
             return Some(Target::DesktopLyrics);
         }
-        if self.page == Page::Smart && self.page_sort_rect().inflate(2.0).contains(x, y) {
+        if self.page == Page::Smart && self.page_sort_rect().inflate(2.0, 2.0).contains(x, y) {
             return Some(Target::SmartKind);
         }
-        if self.page == Page::Duplicates && self.page_sort_rect().inflate(2.0).contains(x, y) {
+        if self.page == Page::Duplicates && self.page_sort_rect().inflate(2.0, 2.0).contains(x, y) {
             return Some(Target::DuplicateMode);
         }
         if self.page == Page::Search {
-            if self.layout.online_kind.inflate(2.0).contains(x, y) {
+            if self.layout.online_kind.inflate(2.0, 2.0).contains(x, y) {
                 return Some(if self.online_is_detail() {
                     Target::OnlineBack
                 } else {
                     Target::OnlineKind
                 });
             }
-            if self.layout.online_queue_all.inflate(2.0).contains(x, y) {
+            if self.layout.online_queue_all.inflate(2.0, 2.0).contains(x, y) {
                 return Some(Target::OnlineQueueAll);
             }
-            if self.layout.online_random.inflate(2.0).contains(x, y) {
+            if self.layout.online_random.inflate(2.0, 2.0).contains(x, y) {
                 return Some(Target::OnlineRandom);
             }
             if self.online_page() > 0
-                && self.layout.library_prev.inflate(2.0).contains(x, y)
+                && self.layout.library_prev.inflate(2.0, 2.0).contains(x, y)
             {
                 return Some(Target::OnlinePrev);
             }
             if self.online_has_more()
-                && self.layout.library_next.inflate(2.0).contains(x, y)
+                && self.layout.library_next.inflate(2.0, 2.0).contains(x, y)
             {
                 return Some(Target::OnlineNext);
             }
             if self.online_is_detail()
-                && self.layout.online_wall.inflate(2.0).contains(x, y)
+                && self.layout.online_wall.inflate(2.0, 2.0).contains(x, y)
             {
                 return Some(Target::OnlineWall);
             }
         }
         if self.page == Page::Discover
-            && self.layout.discover_refresh.inflate(2.0).contains(x, y)
+            && self.layout.discover_refresh.inflate(2.0, 2.0).contains(x, y)
         {
             return Some(Target::DiscoverRefresh);
         }
-        if self.layout.playlist.inflate(2.0).contains(x, y) {
+        if self.layout.playlist.inflate(2.0, 2.0).contains(x, y) {
             return Some(Target::Playlist);
         }
         if self.layout.progress_hit.contains(x, y) {
@@ -6387,12 +6387,12 @@ impl App {
         if self.page == Page::Library {
             let pages = self.library_page_count();
             if self.library_page > 0
-                && self.layout.library_prev.inflate(2.0).contains(x, y)
+                && self.layout.library_prev.inflate(2.0, 2.0).contains(x, y)
             {
                 return Some(Target::LibraryPrev);
             }
             if self.library_page + 1 < pages
-                && self.layout.library_next.inflate(2.0).contains(x, y)
+                && self.layout.library_next.inflate(2.0, 2.0).contains(x, y)
             {
                 return Some(Target::LibraryNext);
             }
@@ -6408,52 +6408,52 @@ impl App {
                 (4, Target::LyricsReload),
             ] {
                 if self.layout.lyric_buttons[index]
-                    .inflate(2.0)
+                    .inflate(2.0, 2.0)
                     .contains(x, y)
                 {
                     return Some(target);
                 }
             }
             if !self.big_lyrics {
-                if self.layout.card_buttons[0].inflate(2.0).contains(x, y) {
+                if self.layout.card_buttons[0].inflate(2.0, 2.0).contains(x, y) {
                     return Some(Target::CardPlay);
                 }
-                if self.layout.card_buttons[1].inflate(2.0).contains(x, y) {
+                if self.layout.card_buttons[1].inflate(2.0, 2.0).contains(x, y) {
                     return Some(Target::CardOpen);
                 }
             }
         }
 
         if self.page == Page::Library {
-            if self.layout.sort.inflate(2.0).contains(x, y) {
+            if self.layout.sort.inflate(2.0, 2.0).contains(x, y) {
                 return Some(Target::Sort);
             }
-            if self.layout.add_folder.inflate(2.0).contains(x, y) {
+            if self.layout.add_folder.inflate(2.0, 2.0).contains(x, y) {
                 return Some(Target::AddFolder);
             }
-            if self.layout.rescan.inflate(2.0).contains(x, y) {
+            if self.layout.rescan.inflate(2.0, 2.0).contains(x, y) {
                 return Some(Target::Rescan);
             }
             if self.library_can_queue_all()
-                && self.layout.library_queue_all.inflate(2.0).contains(x, y)
+                && self.layout.library_queue_all.inflate(2.0, 2.0).contains(x, y)
             {
                 return Some(Target::LibraryQueueAll);
             }
             if self.library_can_check_missing()
-                && self.layout.library_check_missing.inflate(2.0).contains(x, y)
+                && self.layout.library_check_missing.inflate(2.0, 2.0).contains(x, y)
             {
                 return Some(Target::LibraryCheckMissing);
             }
         }
 
         if self.page == Page::Queue {
-            if self.layout.queue_import.inflate(2.0).contains(x, y) {
+            if self.layout.queue_import.inflate(2.0, 2.0).contains(x, y) {
                 return Some(Target::QueueImport);
             }
-            if self.queue_len() > 0 && self.layout.queue_export.inflate(2.0).contains(x, y) {
+            if self.queue_len() > 0 && self.layout.queue_export.inflate(2.0, 2.0).contains(x, y) {
                 return Some(Target::QueueExport);
             }
-            if self.queue_len() > 0 && self.layout.queue_clear.inflate(2.0).contains(x, y) {
+            if self.queue_len() > 0 && self.layout.queue_clear.inflate(2.0, 2.0).contains(x, y) {
                 return Some(Target::QueueClear);
             }
         }
@@ -6467,7 +6467,7 @@ impl App {
                 (self.layout.folder_play_all, Target::FolderPlayAll),
                 (self.layout.folder_queue_all, Target::FolderQueueAll),
             ] {
-                if rect.inflate(2.0).contains(x, y) {
+                if rect.inflate(2.0, 2.0).contains(x, y) {
                     return Some(target);
                 }
             }
@@ -6476,13 +6476,13 @@ impl App {
         if self.page == Page::Settings {
             let settings = layout::settings(&self.layout);
             for (index, rect) in settings.tabs.into_iter().enumerate() {
-                if rect.inflate(2.0).contains(x, y) {
+                if rect.inflate(2.0, 2.0).contains(x, y) {
                     return Some(Target::SettingsTab(index));
                 }
             }
             if self.settings_tab != SettingsTab::Library {
                 if self.settings_max_scroll() > 0.5
-                    && settings.scrollbar.inflate(2.0).contains(x, y)
+                    && settings.scrollbar.inflate(2.0, 2.0).contains(x, y)
                 {
                     return Some(Target::SettingsScrollbar);
                 }
@@ -6502,13 +6502,13 @@ impl App {
                     }
                     match view.kind {
                         SettingKind::Toggle => {
-                            if control.inflate(2.0).contains(x, y) {
+                            if control.inflate(2.0, 2.0).contains(x, y) {
                                 return Some(Target::SettingsToggleRow(index));
                             }
                         }
                         SettingKind::Choice => {
                             if self.settings_compact_choice() {
-                                if control.inflate(2.0).contains(x, y) {
+                                if control.inflate(2.0, 2.0).contains(x, y) {
                                     return Some(Target::SettingsChoiceCycle(index));
                                 }
                                 continue;
@@ -6518,22 +6518,22 @@ impl App {
                                     .into_iter()
                                     .enumerate()
                             {
-                                if rect.inflate(2.0).contains(x, y) {
+                                if rect.inflate(2.0, 2.0).contains(x, y) {
                                     return Some(Target::SettingsChoice(index, option));
                                 }
                             }
                         }
                         SettingKind::Step => {
                             let (minus, _, plus) = layout::step_rects(control);
-                            if minus.inflate(2.0).contains(x, y) {
+                            if minus.inflate(2.0, 2.0).contains(x, y) {
                                 return Some(Target::SettingsStep(index, -1));
                             }
-                            if plus.inflate(2.0).contains(x, y) {
+                            if plus.inflate(2.0, 2.0).contains(x, y) {
                                 return Some(Target::SettingsStep(index, 1));
                             }
                         }
                         SettingKind::Color => {
-                            if control.inflate(2.0).contains(x, y) {
+                            if control.inflate(2.0, 2.0).contains(x, y) {
                                 return Some(Target::SettingsColor(index));
                             }
                         }
@@ -6549,22 +6549,22 @@ impl App {
                                     });
                             if reset_available
                                 && layout::action_reset_rect(control)
-                                    .inflate(2.0)
+                                    .inflate(2.0, 2.0)
                                     .contains(x, y)
                             {
                                 return Some(Target::SettingsActionReset(index));
                             }
-                            if control.inflate(2.0).contains(x, y) {
+                            if control.inflate(2.0, 2.0).contains(x, y) {
                                 return Some(Target::SettingsAction(index));
                             }
                         }
                         SettingKind::Text => {
-                            if control.inflate(2.0).contains(x, y) {
+                            if control.inflate(2.0, 2.0).contains(x, y) {
                                 return Some(Target::SettingsText(index));
                             }
                         }
                         SettingKind::Info => {
-                            if control.inflate(2.0).contains(x, y) {
+                            if control.inflate(2.0, 2.0).contains(x, y) {
                                 // Hover-only target so long adapter names get
                                 // the generic row tooltip; clicks do nothing.
                                 return Some(Target::SettingsRow(index));
@@ -6582,16 +6582,16 @@ impl App {
             .into_iter()
             .enumerate()
             {
-                if rect.inflate(2.0).contains(x, y) {
+                if rect.inflate(2.0, 2.0).contains(x, y) {
                     return Some(Target::SettingToggle(index));
                 }
             }
             for (index, rect) in layout::dedupe_options(&settings).into_iter().enumerate() {
-                if rect.inflate(2.0).contains(x, y) {
+                if rect.inflate(2.0, 2.0).contains(x, y) {
                     return Some(Target::SettingDedupeOption(index));
                 }
             }
-            if settings.add_folder.inflate(2.0).contains(x, y) {
+            if settings.add_folder.inflate(2.0, 2.0).contains(x, y) {
                 return Some(Target::SettingAddFolder);
             }
             if settings.folders.contains(x, y) {
@@ -6613,10 +6613,10 @@ impl App {
         }
 
         if self.page == Page::Downloads {
-            if self.layout.download_clean_part.inflate(2.0).contains(x, y) {
+            if self.layout.download_clean_part.inflate(2.0, 2.0).contains(x, y) {
                 return Some(Target::DownloadsCleanPart);
             }
-            if self.layout.download_clear_finished.inflate(2.0).contains(x, y) {
+            if self.layout.download_clear_finished.inflate(2.0, 2.0).contains(x, y) {
                 return Some(Target::DownloadsClearFinished);
             }
             if self.list_area().contains(x, y) {
@@ -6626,7 +6626,7 @@ impl App {
                     let active = entry.state.is_active();
                     if self
                         .download_action_rect(row, DownloadAction::Quality)
-                        .inflate(2.0)
+                        .inflate(2.0, 2.0)
                         .contains(x, y)
                     {
                         return Some(Target::DownloadAction(row, DownloadAction::Quality));
@@ -6634,7 +6634,7 @@ impl App {
                     if active {
                         if self
                             .download_action_rect(row, DownloadAction::Cancel)
-                            .inflate(2.0)
+                            .inflate(2.0, 2.0)
                             .contains(x, y)
                         {
                             return Some(Target::DownloadAction(row, DownloadAction::Cancel));
@@ -6643,14 +6643,14 @@ impl App {
                         if entry.path.as_ref().is_some_and(|path| path.exists())
                             && self
                                 .download_action_rect(row, DownloadAction::Open)
-                                .inflate(2.0)
+                                .inflate(2.0, 2.0)
                                 .contains(x, y)
                         {
                             return Some(Target::DownloadAction(row, DownloadAction::Open));
                         }
                         if self
                             .download_action_rect(row, DownloadAction::Retry)
-                            .inflate(2.0)
+                            .inflate(2.0, 2.0)
                             .contains(x, y)
                         {
                             return Some(Target::DownloadAction(row, DownloadAction::Retry));
@@ -6680,38 +6680,38 @@ impl App {
 
     pub(crate) fn target_rect(&self, target: Target) -> Rect {
         match target {
-            Target::Nav(index) => self.nav_rect(index).inflate(2.0),
-            Target::SidebarScrollbar => self.layout.nav_scrollbar.inflate(3.0),
-            Target::Play => self.layout.play.inflate(6.0),
-            Target::Prev => self.layout.prev.inflate(4.0),
-            Target::Next => self.layout.next.inflate(4.0),
-            Target::Shuffle => self.layout.shuffle.inflate(2.0),
-            Target::Repeat => self.layout.repeat.inflate(2.0),
+            Target::Nav(index) => self.nav_rect(index).inflate(2.0, 2.0),
+            Target::SidebarScrollbar => self.layout.nav_scrollbar.inflate(3.0, 3.0),
+            Target::Play => self.layout.play.inflate(6.0, 6.0),
+            Target::Prev => self.layout.prev.inflate(4.0, 4.0),
+            Target::Next => self.layout.next.inflate(4.0, 4.0),
+            Target::Shuffle => self.layout.shuffle.inflate(2.0, 2.0),
+            Target::Repeat => self.layout.repeat.inflate(2.0, 2.0),
             Target::Volume => self.layout.volume_hit,
-            Target::Mute => self.layout.mute.inflate(2.0),
-            Target::PlaySettings => self.layout.player_settings.inflate(2.0),
-            Target::Playlist => self.layout.playlist.inflate(2.0),
-            Target::MiniPlayer => self.layout.mini_player.inflate(2.0),
-            Target::DesktopLyrics => self.layout.desktop_lyrics.inflate(2.0),
+            Target::Mute => self.layout.mute.inflate(2.0, 2.0),
+            Target::PlaySettings => self.layout.player_settings.inflate(2.0, 2.0),
+            Target::Playlist => self.layout.playlist.inflate(2.0, 2.0),
+            Target::MiniPlayer => self.layout.mini_player.inflate(2.0, 2.0),
+            Target::DesktopLyrics => self.layout.desktop_lyrics.inflate(2.0, 2.0),
             Target::Progress => self.layout.progress_hit,
             Target::Row(index) => self.row_rect(index),
             Target::Scrollbar => self.scrollbar_rect(),
-            Target::Sort => self.layout.sort.inflate(2.0),
-            Target::AddFolder => self.layout.add_folder.inflate(2.0),
-            Target::Rescan => self.layout.rescan.inflate(2.0),
-            Target::LibraryQueueAll => self.layout.library_queue_all.inflate(2.0),
-            Target::LibraryCheckMissing => self.layout.library_check_missing.inflate(2.0),
-            Target::QueueImport => self.layout.queue_import.inflate(2.0),
-            Target::QueueExport => self.layout.queue_export.inflate(2.0),
-            Target::QueueClear => self.layout.queue_clear.inflate(2.0),
-            Target::FolderBack => self.layout.folder_back.inflate(2.0),
-            Target::FolderForward => self.layout.folder_forward.inflate(2.0),
-            Target::FolderUp => self.layout.folder_up.inflate(2.0),
-            Target::FolderRefresh => self.layout.folder_refresh.inflate(2.0),
-            Target::FolderPlayAll => self.layout.folder_play_all.inflate(2.0),
-            Target::FolderQueueAll => self.layout.folder_queue_all.inflate(2.0),
-            Target::LibraryPrev => self.layout.library_prev.inflate(2.0),
-            Target::LibraryNext => self.layout.library_next.inflate(2.0),
+            Target::Sort => self.layout.sort.inflate(2.0, 2.0),
+            Target::AddFolder => self.layout.add_folder.inflate(2.0, 2.0),
+            Target::Rescan => self.layout.rescan.inflate(2.0, 2.0),
+            Target::LibraryQueueAll => self.layout.library_queue_all.inflate(2.0, 2.0),
+            Target::LibraryCheckMissing => self.layout.library_check_missing.inflate(2.0, 2.0),
+            Target::QueueImport => self.layout.queue_import.inflate(2.0, 2.0),
+            Target::QueueExport => self.layout.queue_export.inflate(2.0, 2.0),
+            Target::QueueClear => self.layout.queue_clear.inflate(2.0, 2.0),
+            Target::FolderBack => self.layout.folder_back.inflate(2.0, 2.0),
+            Target::FolderForward => self.layout.folder_forward.inflate(2.0, 2.0),
+            Target::FolderUp => self.layout.folder_up.inflate(2.0, 2.0),
+            Target::FolderRefresh => self.layout.folder_refresh.inflate(2.0, 2.0),
+            Target::FolderPlayAll => self.layout.folder_play_all.inflate(2.0, 2.0),
+            Target::FolderQueueAll => self.layout.folder_queue_all.inflate(2.0, 2.0),
+            Target::LibraryPrev => self.layout.library_prev.inflate(2.0, 2.0),
+            Target::LibraryNext => self.layout.library_next.inflate(2.0, 2.0),
             Target::SettingToggle(index) => {
                 let settings = layout::settings(&self.layout);
                 [
@@ -6719,29 +6719,29 @@ impl App {
                     settings.watch_toggle,
                     settings.follow_toggle,
                 ][index]
-                    .inflate(2.0)
+                    .inflate(2.0, 2.0)
             }
             Target::SettingDedupeOption(index) => {
                 let settings = layout::settings(&self.layout);
-                layout::dedupe_options(&settings)[index].inflate(2.0)
+                layout::dedupe_options(&settings)[index].inflate(2.0, 2.0)
             }
             Target::SettingAddFolder => {
-                layout::settings(&self.layout).add_folder.inflate(2.0)
+                layout::settings(&self.layout).add_folder.inflate(2.0, 2.0)
             }
-            Target::SettingsTab(index) => layout::settings(&self.layout).tabs[index].inflate(2.0),
+            Target::SettingsTab(index) => layout::settings(&self.layout).tabs[index].inflate(2.0, 2.0),
             Target::SettingsRow(index) => {
                 let settings = layout::settings(&self.layout);
                 let mut control = layout::setting_control(&settings, index);
                 control.top -= self.settings_scroll;
                 control.bottom -= self.settings_scroll;
-                control.inflate(2.0)
+                control.inflate(2.0, 2.0)
             }
             Target::SettingsToggleRow(index) => {
                 let settings = layout::settings(&self.layout);
                 let mut control = layout::setting_control(&settings, index);
                 control.top -= self.settings_scroll;
                 control.bottom -= self.settings_scroll;
-                control.inflate(2.0)
+                control.inflate(2.0, 2.0)
             }
             Target::SettingsChoice(index, option) => {
                 let settings = layout::settings(&self.layout);
@@ -6757,14 +6757,14 @@ impl App {
                     .get(option)
                     .copied()
                     .unwrap_or(control)
-                    .inflate(2.0)
+                    .inflate(2.0, 2.0)
             }
             Target::SettingsChoiceCycle(index) => {
                 let settings = layout::settings(&self.layout);
                 let mut control = layout::setting_control(&settings, index);
                 control.top -= self.settings_scroll;
                 control.bottom -= self.settings_scroll;
-                control.inflate(2.0)
+                control.inflate(2.0, 2.0)
             }
             Target::SettingsStep(index, delta) => {
                 let settings = layout::settings(&self.layout);
@@ -6773,9 +6773,9 @@ impl App {
                 control.bottom -= self.settings_scroll;
                 let (minus, _, plus) = layout::step_rects(control);
                 if delta < 0 {
-                    minus.inflate(2.0)
+                    minus.inflate(2.0, 2.0)
                 } else {
-                    plus.inflate(2.0)
+                    plus.inflate(2.0, 2.0)
                 }
             }
             Target::SettingsColor(index)
@@ -6785,49 +6785,49 @@ impl App {
                 let mut control = layout::setting_control(&settings, index);
                 control.top -= self.settings_scroll;
                 control.bottom -= self.settings_scroll;
-                control.inflate(2.0)
+                control.inflate(2.0, 2.0)
             }
             Target::SettingsActionReset(index) => {
                 let settings = layout::settings(&self.layout);
                 let mut control = layout::setting_control(&settings, index);
                 control.top -= self.settings_scroll;
                 control.bottom -= self.settings_scroll;
-                layout::action_reset_rect(control).inflate(2.0)
+                layout::action_reset_rect(control).inflate(2.0, 2.0)
             }
-            Target::SettingsScrollbar => layout::settings(&self.layout).scrollbar.inflate(2.0),
+            Target::SettingsScrollbar => layout::settings(&self.layout).scrollbar.inflate(2.0, 2.0),
             Target::Input(input) => self
                 .input_rect(input)
                 .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0))
-                .inflate(2.0),
+                .inflate(2.0, 2.0),
             Target::FolderRemove(row) => {
                 let settings = layout::settings(&self.layout);
                 let row = layout::folder_row(&settings, row);
                 Rect::new(row.right - 72.0, row.top, row.right, row.bottom)
             }
-            Target::CardPlay => self.layout.card_buttons[0].inflate(2.0),
-            Target::CardOpen => self.layout.card_buttons[1].inflate(2.0),
-            Target::LyricsPick => self.layout.lyric_buttons[0].inflate(2.0),
-            Target::LyricsWindow => self.layout.lyric_buttons[1].inflate(2.0),
-            Target::LyricsBig => self.layout.lyric_buttons[2].inflate(2.0),
-            Target::LyricsEdit => self.layout.lyric_buttons[3].inflate(2.0),
-            Target::LyricsReload => self.layout.lyric_buttons[4].inflate(2.0),
-            Target::SmartKind | Target::DuplicateMode => self.layout.header_sort.inflate(2.0),
-            Target::OnlineKind | Target::OnlineBack => self.layout.online_kind.inflate(2.0),
-            Target::OnlineQueueAll => self.layout.online_queue_all.inflate(2.0),
-            Target::OnlineRandom => self.layout.online_random.inflate(2.0),
-            Target::OnlinePrev => self.layout.library_prev.inflate(2.0),
-            Target::OnlineNext => self.layout.library_next.inflate(2.0),
-            Target::OnlineWall => self.layout.online_wall.inflate(2.0),
-            Target::DiscoverRefresh => self.layout.discover_refresh.inflate(2.0),
+            Target::CardPlay => self.layout.card_buttons[0].inflate(2.0, 2.0),
+            Target::CardOpen => self.layout.card_buttons[1].inflate(2.0, 2.0),
+            Target::LyricsPick => self.layout.lyric_buttons[0].inflate(2.0, 2.0),
+            Target::LyricsWindow => self.layout.lyric_buttons[1].inflate(2.0, 2.0),
+            Target::LyricsBig => self.layout.lyric_buttons[2].inflate(2.0, 2.0),
+            Target::LyricsEdit => self.layout.lyric_buttons[3].inflate(2.0, 2.0),
+            Target::LyricsReload => self.layout.lyric_buttons[4].inflate(2.0, 2.0),
+            Target::SmartKind | Target::DuplicateMode => self.layout.header_sort.inflate(2.0, 2.0),
+            Target::OnlineKind | Target::OnlineBack => self.layout.online_kind.inflate(2.0, 2.0),
+            Target::OnlineQueueAll => self.layout.online_queue_all.inflate(2.0, 2.0),
+            Target::OnlineRandom => self.layout.online_random.inflate(2.0, 2.0),
+            Target::OnlinePrev => self.layout.library_prev.inflate(2.0, 2.0),
+            Target::OnlineNext => self.layout.library_next.inflate(2.0, 2.0),
+            Target::OnlineWall => self.layout.online_wall.inflate(2.0, 2.0),
+            Target::DiscoverRefresh => self.layout.discover_refresh.inflate(2.0, 2.0),
             Target::DownloadAction(index, action) => {
-                self.download_action_rect(index, action).inflate(2.0)
+                self.download_action_rect(index, action).inflate(2.0, 2.0)
             }
-            Target::DownloadsCleanPart => self.layout.download_clean_part.inflate(2.0),
+            Target::DownloadsCleanPart => self.layout.download_clean_part.inflate(2.0, 2.0),
             Target::DownloadsClearFinished => {
-                self.layout.download_clear_finished.inflate(2.0)
+                self.layout.download_clear_finished.inflate(2.0, 2.0)
             }
-            Target::StatsRefresh => layout::statistics(&self.layout).refresh.inflate(2.0),
-            Target::StatsReset => layout::statistics(&self.layout).reset.inflate(2.0),
+            Target::StatsRefresh => layout::statistics(&self.layout).refresh.inflate(2.0, 2.0),
+            Target::StatsReset => layout::statistics(&self.layout).reset.inflate(2.0, 2.0),
             Target::StatsRecent(index) => {
                 let stats = layout::statistics(&self.layout);
                 let top = stats.recent.top + 4.0 + index as f32 * layout::STATS_ROW_HEIGHT;
@@ -6849,10 +6849,10 @@ impl App {
                 self.folder_drag = true;
             }
             if self.folder_drag {
-                let over = self.nav_rect(1).inflate(2.0).contains(x, y);
+                let over = self.nav_rect(1).inflate(2.0, 2.0).contains(x, y);
                 if over != self.folder_drop_over_queue {
                     self.folder_drop_over_queue = over;
-                    self.invalidate(hwnd, self.nav_rect(1).inflate(2.0));
+                    self.invalidate(hwnd, self.nav_rect(1).inflate(2.0, 2.0));
                     self.invalidate(hwnd, self.layout.header);
                 }
             }
@@ -6871,10 +6871,10 @@ impl App {
             };
             if target != old {
                 if let Some(index) = old {
-                    self.invalidate(hwnd, self.row_rect(index).inflate(2.0));
+                    self.invalidate(hwnd, self.row_rect(index).inflate(2.0, 2.0));
                 }
                 if let Some(index) = target {
-                    self.invalidate(hwnd, self.row_rect(index).inflate(2.0));
+                    self.invalidate(hwnd, self.row_rect(index).inflate(2.0, 2.0));
                 }
             }
             self.queue_drag_target = target;
@@ -6959,11 +6959,11 @@ impl App {
 
     pub fn set_input_focus(&mut self, hwnd: HWND, input: Option<Input>) {
         if self.ui.set_focus(input) != input {
-            self.invalidate(hwnd, self.layout.search.inflate(2.0));
-            self.invalidate(hwnd, self.layout.online_search.inflate(2.0));
-            self.invalidate(hwnd, self.layout.queue_filter.inflate(2.0));
-            self.invalidate(hwnd, layout::settings(&self.layout).ext_edit.inflate(2.0));
-            self.invalidate(hwnd, self.layout.folder_address.inflate(2.0));
+            self.invalidate(hwnd, self.layout.search.inflate(2.0, 2.0));
+            self.invalidate(hwnd, self.layout.online_search.inflate(2.0, 2.0));
+            self.invalidate(hwnd, self.layout.queue_filter.inflate(2.0, 2.0));
+            self.invalidate(hwnd, layout::settings(&self.layout).ext_edit.inflate(2.0, 2.0));
+            self.invalidate(hwnd, self.layout.folder_address.inflate(2.0, 2.0));
         }
     }
 
@@ -6989,7 +6989,7 @@ impl App {
                         // The filter frame sits between the header and the
                         // list; a stale exposed-rect cache used to skip this
                         // thin strip when coming from the library page.
-                        self.invalidate_force(hwnd, self.layout.queue_filter.inflate(6.0));
+                        self.invalidate_force(hwnd, self.layout.queue_filter.inflate(6.0, 6.0));
                     }
                 }
                 if keep_focus {
@@ -7013,14 +7013,14 @@ impl App {
         if let Some(input) = self.current_input_target()
             && self
                 .input_rect(input)
-                .is_some_and(|rect| rect.inflate(3.0).contains(x, y))
+                .is_some_and(|rect| rect.inflate(3.0, 3.0).contains(x, y))
         {
             self.input_focus_request = Some(input);
             return;
         }
 
         if self.page == Page::Discover
-            && self.layout.discover_refresh.inflate(2.0).contains(x, y)
+            && self.layout.discover_refresh.inflate(2.0, 2.0).contains(x, y)
         {
             self.core.handle(Command::DiscoverRefresh);
             self.scroll = 0.0;
@@ -7029,7 +7029,7 @@ impl App {
         }
         if self.page == Page::Search
             && self.online_is_detail()
-            && self.layout.online_wall.inflate(2.0).contains(x, y)
+            && self.layout.online_wall.inflate(2.0, 2.0).contains(x, y)
         {
             self.toggle_online_wall();
             self.invalidate_all(hwnd);
@@ -7037,12 +7037,12 @@ impl App {
         }
 
         if self.page == Page::Downloads {
-            if self.layout.download_clean_part.inflate(2.0).contains(x, y) {
+            if self.layout.download_clean_part.inflate(2.0, 2.0).contains(x, y) {
                 self.core.handle(Command::CleanPartialDownloads);
                 self.invalidate(hwnd, self.layout.header);
                 return;
             }
-            if self.layout.download_clear_finished.inflate(2.0).contains(x, y) {
+            if self.layout.download_clear_finished.inflate(2.0, 2.0).contains(x, y) {
                 self.core.handle(Command::ClearFinishedDownloads);
                 self.scroll = self.scroll.clamp(0.0, self.max_scroll());
                 self.invalidate(hwnd, self.layout.header);
@@ -7062,7 +7062,7 @@ impl App {
                 if let Some((id, active, path)) = data {
                     if self
                         .download_action_rect(row, DownloadAction::Quality)
-                        .inflate(2.0)
+                        .inflate(2.0, 2.0)
                         .contains(x, y)
                     {
                         self.core.handle(Command::CycleDownloadQuality(id));
@@ -7072,7 +7072,7 @@ impl App {
                     if active {
                         if self
                             .download_action_rect(row, DownloadAction::Cancel)
-                            .inflate(2.0)
+                            .inflate(2.0, 2.0)
                             .contains(x, y)
                         {
                             self.core.handle(Command::CancelDownload(id));
@@ -7083,7 +7083,7 @@ impl App {
                         if path.as_ref().is_some_and(|path| path.exists())
                             && self
                                 .download_action_rect(row, DownloadAction::Open)
-                                .inflate(2.0)
+                                .inflate(2.0, 2.0)
                                 .contains(x, y)
                         {
                             if let Some(path) = path.as_ref() {
@@ -7093,7 +7093,7 @@ impl App {
                         }
                         if self
                             .download_action_rect(row, DownloadAction::Retry)
-                            .inflate(2.0)
+                            .inflate(2.0, 2.0)
                             .contains(x, y)
                         {
                             self.core.handle(Command::RetryDownload(id));
@@ -7106,41 +7106,41 @@ impl App {
         }
 
         if self.page == Page::NowPlaying {
-            if self.layout.lyric_buttons[0].inflate(2.0).contains(x, y) {
+            if self.layout.lyric_buttons[0].inflate(2.0, 2.0).contains(x, y) {
                 self.pick_lyrics_requested = true;
                 return;
             }
-            if self.layout.lyric_buttons[1].inflate(2.0).contains(x, y) {
+            if self.layout.lyric_buttons[1].inflate(2.0, 2.0).contains(x, y) {
                 self.lyrics_window_requested = true;
                 return;
             }
-            if self.layout.lyric_buttons[2].inflate(2.0).contains(x, y) {
+            if self.layout.lyric_buttons[2].inflate(2.0, 2.0).contains(x, y) {
                 let on = !self.big_lyrics;
                 self.set_big_lyrics(hwnd, on);
                 return;
             }
-            if self.layout.lyric_buttons[3].inflate(2.0).contains(x, y) {
+            if self.layout.lyric_buttons[3].inflate(2.0, 2.0).contains(x, y) {
                 self.lyrics_editor_requested = true;
                 return;
             }
-            if self.layout.lyric_buttons[4].inflate(2.0).contains(x, y) {
+            if self.layout.lyric_buttons[4].inflate(2.0, 2.0).contains(x, y) {
                 self.core.handle(Command::ReloadLyrics);
                 self.invalidate(hwnd, self.layout.lyric_header);
                 return;
             }
             if !self.big_lyrics {
-                if self.layout.card_buttons[0].inflate(2.0).contains(x, y) {
+                if self.layout.card_buttons[0].inflate(2.0, 2.0).contains(x, y) {
                     self.toggle_play(hwnd);
                     return;
                 }
-                if self.layout.card_buttons[1].inflate(2.0).contains(x, y) {
+                if self.layout.card_buttons[1].inflate(2.0, 2.0).contains(x, y) {
                     self.pick_files_requested = true;
                     return;
                 }
             }
         }
 
-        if self.page == Page::Smart && self.page_sort_rect().inflate(2.0).contains(x, y) {
+        if self.page == Page::Smart && self.page_sort_rect().inflate(2.0, 2.0).contains(x, y) {
             let current = self.core.snapshot().library_smart_kind;
             let index = crate::core::library::SmartKind::ALL
                 .iter()
@@ -7153,7 +7153,7 @@ impl App {
             self.invalidate_all(hwnd);
             return;
         }
-        if self.page == Page::Duplicates && self.page_sort_rect().inflate(2.0).contains(x, y) {
+        if self.page == Page::Duplicates && self.page_sort_rect().inflate(2.0, 2.0).contains(x, y) {
             let current = self.core.snapshot().library_duplicate_mode;
             let index = DEDUPE_ORDER
                 .iter()
@@ -7168,12 +7168,12 @@ impl App {
 
         if self.page == Page::Statistics {
             let stats = layout::statistics(&self.layout);
-            if stats.refresh.inflate(2.0).contains(x, y) {
+            if stats.refresh.inflate(2.0, 2.0).contains(x, y) {
                 self.core.handle(Command::LibraryStats);
                 self.invalidate_all(hwnd);
                 return;
             }
-            if stats.reset.inflate(2.0).contains(x, y) {
+            if stats.reset.inflate(2.0, 2.0).contains(x, y) {
                 // Confirmation opens a modal box; the shell does it after the
                 // borrow ends.
                 self.stats_reset_requested = true;
@@ -7200,14 +7200,14 @@ impl App {
         if self.page == Page::Settings {
             let settings = layout::settings(&self.layout);
             for (index, rect) in settings.tabs.into_iter().enumerate() {
-                if rect.inflate(2.0).contains(x, y) {
+                if rect.inflate(2.0, 2.0).contains(x, y) {
                     self.set_settings_tab(hwnd, SettingsTab::ALL[index]);
                     return;
                 }
             }
             if self.settings_tab != SettingsTab::Library
                 && self.settings_max_scroll() > 0.5
-                && settings.scrollbar.inflate(2.0).contains(x, y)
+                && settings.scrollbar.inflate(2.0, 2.0).contains(x, y)
             {
                 // Drag start must run before the generic-row guard below: the
                 // scrollbar lives outside `generic`, so the guard would return.
@@ -7238,7 +7238,7 @@ impl App {
                             let mut control = layout::setting_control(&settings, index);
                             control.top -= scroll;
                             control.bottom -= scroll;
-                            if control.inflate(2.0).contains(x, y) {
+                            if control.inflate(2.0, 2.0).contains(x, y) {
                                 self.core.handle(Command::CancelDownload(id));
                                 self.invalidate(hwnd, settings.generic);
                                 return;
@@ -7256,14 +7256,14 @@ impl App {
                     }
                     match view.kind {
                         SettingKind::Toggle => {
-                            if control.inflate(2.0).contains(x, y) {
+                            if control.inflate(2.0, 2.0).contains(x, y) {
                                 self.apply_setting(hwnd, index, None, 0);
                                 return;
                             }
                         }
                         SettingKind::Choice => {
                             if self.settings_compact_choice() {
-                                if control.inflate(2.0).contains(x, y) {
+                                if control.inflate(2.0, 2.0).contains(x, y) {
                                     self.apply_setting(hwnd, index, None, 1);
                                     return;
                                 }
@@ -7274,7 +7274,7 @@ impl App {
                                     .into_iter()
                                     .enumerate()
                             {
-                                if rect.inflate(2.0).contains(x, y) {
+                                if rect.inflate(2.0, 2.0).contains(x, y) {
                                     self.apply_setting(hwnd, index, Some(option), 0);
                                     return;
                                 }
@@ -7282,23 +7282,23 @@ impl App {
                         }
                         SettingKind::Step => {
                             let (minus, value, plus) = layout::step_rects(control);
-                            if minus.inflate(2.0).contains(x, y) {
+                            if minus.inflate(2.0, 2.0).contains(x, y) {
                                 self.apply_setting(hwnd, index, None, -1);
                                 return;
                             }
-                            if plus.inflate(2.0).contains(x, y) {
+                            if plus.inflate(2.0, 2.0).contains(x, y) {
                                 self.apply_setting(hwnd, index, None, 1);
                                 return;
                             }
                             if Self::number_input_field(field)
-                                && value.inflate(2.0).contains(x, y)
+                                && value.inflate(2.0, 2.0).contains(x, y)
                             {
                                 self.number_edit_request = Some(index);
                                 return;
                             }
                         }
                         SettingKind::Color => {
-                            if control.inflate(2.0).contains(x, y) {
+                            if control.inflate(2.0, 2.0).contains(x, y) {
                                 self.apply_setting(hwnd, index, None, 0);
                                 return;
                             }
@@ -7307,7 +7307,7 @@ impl App {
                             if view.active
                                 && let Some(command) = Self::font_reset_command(field)
                                 && layout::action_reset_rect(control)
-                                    .inflate(2.0)
+                                    .inflate(2.0, 2.0)
                                     .contains(x, y)
                             {
                                 self.core.handle(command);
@@ -7315,13 +7315,13 @@ impl App {
                                 self.invalidate_all(hwnd);
                                 return;
                             }
-                            if control.inflate(2.0).contains(x, y) {
+                            if control.inflate(2.0, 2.0).contains(x, y) {
                                 self.apply_setting(hwnd, index, None, 0);
                                 return;
                             }
                         }
                         SettingKind::Text => {
-                            if control.inflate(2.0).contains(x, y) {
+                            if control.inflate(2.0, 2.0).contains(x, y) {
                                 self.apply_setting(hwnd, index, None, 0);
                                 return;
                             }
@@ -7332,21 +7332,21 @@ impl App {
                 return;
             }
             let snapshot = self.core.snapshot();
-            if settings.scan_toggle.inflate(2.0).contains(x, y) {
+            if settings.scan_toggle.inflate(2.0, 2.0).contains(x, y) {
                 self.core
                     .handle(Command::LibrarySetScanOnStart(!snapshot.library_scan_on_start));
                 self.core.flush_settings();
                 self.invalidate_all(hwnd);
                 return;
             }
-            if settings.watch_toggle.inflate(2.0).contains(x, y) {
+            if settings.watch_toggle.inflate(2.0, 2.0).contains(x, y) {
                 self.core
                     .handle(Command::LibrarySetAutoWatch(!snapshot.library_auto_watch));
                 self.core.flush_settings();
                 self.invalidate_all(hwnd);
                 return;
             }
-            if settings.follow_toggle.inflate(2.0).contains(x, y) {
+            if settings.follow_toggle.inflate(2.0, 2.0).contains(x, y) {
                 self.core
                     .handle(Command::LibrarySetFollowSymlinks(!snapshot.library_follow_symlinks));
                 self.core.flush_settings();
@@ -7354,15 +7354,15 @@ impl App {
                 return;
             }
             for (index, rect) in layout::dedupe_options(&settings).into_iter().enumerate() {
-                if rect.inflate(2.0).contains(x, y) {
+                if rect.inflate(2.0, 2.0).contains(x, y) {
                     self.core
                         .handle(Command::LibrarySetDedupeMode(DEDUPE_ORDER[index]));
                     self.core.flush_settings();
-                    self.invalidate(hwnd, settings.dedupe_toggle.inflate(2.0));
+                    self.invalidate(hwnd, settings.dedupe_toggle.inflate(2.0, 2.0));
                     return;
                 }
             }
-            if settings.add_folder.inflate(2.0).contains(x, y) {
+            if settings.add_folder.inflate(2.0, 2.0).contains(x, y) {
                 self.pick_folder_requested = true;
                 return;
             }
@@ -7383,7 +7383,7 @@ impl App {
         }
 
         if self.page == Page::Search {
-            if self.layout.online_kind.inflate(2.0).contains(x, y) {
+            if self.layout.online_kind.inflate(2.0, 2.0).contains(x, y) {
                 if self.online_is_detail() {
                     self.core.handle(Command::OnlineBack);
                 } else {
@@ -7398,7 +7398,7 @@ impl App {
                 self.invalidate_all(hwnd);
                 return;
             }
-            if self.layout.online_queue_all.inflate(2.0).contains(x, y) {
+            if self.layout.online_queue_all.inflate(2.0, 2.0).contains(x, y) {
                 let query = self.core.snapshot().online.query.trim().to_string();
                 if query.starts_with("http://") || query.starts_with("https://") {
                     self.core.handle(Command::OpenUrl(query));
@@ -7407,7 +7407,7 @@ impl App {
                 }
                 return;
             }
-            if self.layout.online_random.inflate(2.0).contains(x, y) {
+            if self.layout.online_random.inflate(2.0, 2.0).contains(x, y) {
                 self.core.handle(Command::OnlineRandom);
                 self.scroll = 0.0;
                 self.invalidate(hwnd, self.layout.header);
@@ -7415,13 +7415,13 @@ impl App {
                 return;
             }
             if self.online_page() > 0
-                && self.layout.library_prev.inflate(2.0).contains(x, y)
+                && self.layout.library_prev.inflate(2.0, 2.0).contains(x, y)
             {
                 self.turn_online_page(hwnd, -1);
                 return;
             }
             if self.online_has_more()
-                && self.layout.library_next.inflate(2.0).contains(x, y)
+                && self.layout.library_next.inflate(2.0, 2.0).contains(x, y)
             {
                 self.turn_online_page(hwnd, 1);
                 return;
@@ -7429,11 +7429,11 @@ impl App {
         }
 
         if self.page == Page::Library {
-            if self.layout.add_folder.inflate(2.0).contains(x, y) {
+            if self.layout.add_folder.inflate(2.0, 2.0).contains(x, y) {
                 self.pick_folder_requested = true;
                 return;
             }
-            if self.layout.rescan.inflate(2.0).contains(x, y) {
+            if self.layout.rescan.inflate(2.0, 2.0).contains(x, y) {
                 // While a scan runs the same button cancels it between files.
                 if self.core.snapshot().library_index_active {
                     self.core.handle(Command::LibraryCancelIndex);
@@ -7444,13 +7444,13 @@ impl App {
                 return;
             }
             if self.library_can_queue_all()
-                && self.layout.library_queue_all.inflate(2.0).contains(x, y)
+                && self.layout.library_queue_all.inflate(2.0, 2.0).contains(x, y)
             {
                 self.core.handle(Command::LibraryQueueAll);
                 return;
             }
             if self.library_can_check_missing()
-                && self.layout.library_check_missing.inflate(2.0).contains(x, y)
+                && self.layout.library_check_missing.inflate(2.0, 2.0).contains(x, y)
             {
                 self.core.handle(Command::LibraryCheckMissing);
                 self.invalidate(hwnd, self.layout.header);
@@ -7459,22 +7459,22 @@ impl App {
         }
 
         if self.page == Page::Queue {
-            if self.layout.queue_import.inflate(2.0).contains(x, y) {
+            if self.layout.queue_import.inflate(2.0, 2.0).contains(x, y) {
                 self.queue_import_requested = true;
                 return;
             }
-            if self.queue_len() > 0 && self.layout.queue_export.inflate(2.0).contains(x, y) {
+            if self.queue_len() > 0 && self.layout.queue_export.inflate(2.0, 2.0).contains(x, y) {
                 self.queue_export_requested = true;
                 return;
             }
-            if self.queue_len() > 0 && self.layout.queue_clear.inflate(2.0).contains(x, y) {
+            if self.queue_len() > 0 && self.layout.queue_clear.inflate(2.0, 2.0).contains(x, y) {
                 self.queue_clear_requested = true;
                 return;
             }
         }
 
         // Playback settings flyout: a click outside closes it first.
-        let over_settings = self.layout.player_settings.inflate(2.0).contains(x, y);
+        let over_settings = self.layout.player_settings.inflate(2.0, 2.0).contains(x, y);
         if self.player_panel_open && !over_settings {
             self.set_player_panel(hwnd, false);
         }
@@ -7482,9 +7482,9 @@ impl App {
             self.set_player_panel(hwnd, !self.player_panel_open);
             return;
         }
-        if self.layout.shuffle.inflate(2.0).contains(x, y) {
+        if self.layout.shuffle.inflate(2.0, 2.0).contains(x, y) {
             self.core.handle(Command::ToggleShuffle);
-            self.invalidate(hwnd, self.layout.shuffle.inflate(2.0));
+            self.invalidate(hwnd, self.layout.shuffle.inflate(2.0, 2.0));
             // A paused player has no animation timer, so the queue page would
             // keep the old order until something else repainted it.
             self.refresh_queue_view();
@@ -7496,9 +7496,9 @@ impl App {
             }
             return;
         }
-        if self.layout.repeat.inflate(2.0).contains(x, y) {
+        if self.layout.repeat.inflate(2.0, 2.0).contains(x, y) {
             self.core.handle(Command::CycleRepeat);
-            self.invalidate(hwnd, self.layout.repeat.inflate(2.0));
+            self.invalidate(hwnd, self.layout.repeat.inflate(2.0, 2.0));
             return;
         }
         if self.layout.volume_hit.width() > 0.0 && self.layout.volume_hit.contains(x, y) {
@@ -7509,13 +7509,13 @@ impl App {
             self.set_volume_to_x(hwnd, x);
             return;
         }
-        if self.layout.mute.inflate(2.0).contains(x, y) {
+        if self.layout.mute.inflate(2.0, 2.0).contains(x, y) {
             self.core.handle(Command::ToggleMute);
             self.invalidate(hwnd, self.layout.volume_hit);
-            self.invalidate(hwnd, self.layout.mute.inflate(2.0));
+            self.invalidate(hwnd, self.layout.mute.inflate(2.0, 2.0));
             return;
         }
-        if self.layout.playlist.inflate(2.0).contains(x, y) {
+        if self.layout.playlist.inflate(2.0, 2.0).contains(x, y) {
             if self.page != Page::Queue {
                 self.set_page(Page::Queue);
                 self.invalidate_all(hwnd);
@@ -7523,20 +7523,20 @@ impl App {
             return;
         }
         if self.layout.mini_player.width() > 0.0
-            && self.layout.mini_player.inflate(2.0).contains(x, y)
+            && self.layout.mini_player.inflate(2.0, 2.0).contains(x, y)
         {
             self.core.handle(Command::ToggleMiniPlayer);
-            self.invalidate(hwnd, self.layout.mini_player.inflate(2.0));
+            self.invalidate(hwnd, self.layout.mini_player.inflate(2.0, 2.0));
             return;
         }
         if self.layout.desktop_lyrics.width() > 0.0
-            && self.layout.desktop_lyrics.inflate(2.0).contains(x, y)
+            && self.layout.desktop_lyrics.inflate(2.0, 2.0).contains(x, y)
         {
             self.core.handle(Command::ToggleDesktopLyrics);
-            self.invalidate(hwnd, self.layout.desktop_lyrics.inflate(2.0));
+            self.invalidate(hwnd, self.layout.desktop_lyrics.inflate(2.0, 2.0));
             return;
         }
-        if self.layout.play.inflate(6.0).contains(x, y) {
+        if self.layout.play.inflate(6.0, 6.0).contains(x, y) {
             self.toggle_play(hwnd);
             return;
         }
@@ -7551,7 +7551,7 @@ impl App {
         // Only the bar itself starts a drag; the padded hit area above/below
         // is hover-only. Otherwise a press in the padding used to seek and
         // then keep seeking on every mouse move, flooding the audio thread.
-        if self.layout.progress.inflate(4.0).contains(x, y) {
+        if self.layout.progress.inflate(4.0, 4.0).contains(x, y) {
             self.dragging_progress = true;
             self.drag_preview = Some(self.progress_time_at(x));
             unsafe {
@@ -7578,12 +7578,12 @@ impl App {
         if self.page == Page::Library {
             // Footer pager: 上一页 / 下一页.
             let pages = self.library_page_count();
-            if self.library_page > 0 && self.layout.library_prev.inflate(2.0).contains(x, y) {
+            if self.library_page > 0 && self.layout.library_prev.inflate(2.0, 2.0).contains(x, y) {
                 self.turn_library_page(hwnd, -1);
                 return;
             }
             if self.library_page + 1 < pages
-                && self.layout.library_next.inflate(2.0).contains(x, y)
+                && self.layout.library_next.inflate(2.0, 2.0).contains(x, y)
             {
                 self.turn_library_page(hwnd, 1);
                 return;
@@ -7595,21 +7595,21 @@ impl App {
         // stale list rect and play a queue row (restart, next/prev, or a
         // seemingly random track).
         if self.page == Page::Folders {
-            if self.layout.folder_back.inflate(2.0).contains(x, y) {
+            if self.layout.folder_back.inflate(2.0, 2.0).contains(x, y) {
                 if self.folder_can_go_back() {
                     self.core.handle(Command::BrowseBack);
                     self.reset_folder_view(hwnd);
                 }
                 return;
             }
-            if self.layout.folder_forward.inflate(2.0).contains(x, y) {
+            if self.layout.folder_forward.inflate(2.0, 2.0).contains(x, y) {
                 if self.folder_can_go_forward() {
                     self.core.handle(Command::BrowseForward);
                     self.reset_folder_view(hwnd);
                 }
                 return;
             }
-            if self.layout.folder_up.inflate(2.0).contains(x, y) {
+            if self.layout.folder_up.inflate(2.0, 2.0).contains(x, y) {
                 self.core.handle(Command::BrowseUp);
                 self.scroll = 0.0;
                 self.invalidate(hwnd, self.layout.header);
@@ -7617,17 +7617,17 @@ impl App {
                 self.invalidate(hwnd, self.layout.folder_scrollbar);
                 return;
             }
-            if self.layout.folder_refresh.inflate(2.0).contains(x, y) {
+            if self.layout.folder_refresh.inflate(2.0, 2.0).contains(x, y) {
                 let current = self.core.snapshot().browser.current.clone();
                 self.core.handle(Command::BrowseTo(current));
                 return;
             }
-            if self.layout.folder_play_all.inflate(2.0).contains(x, y) {
+            if self.layout.folder_play_all.inflate(2.0, 2.0).contains(x, y) {
                 self.core.handle(Command::BrowsePlayAll);
                 self.invalidate_track_change(hwnd, None, None);
                 return;
             }
-            if self.layout.folder_queue_all.inflate(2.0).contains(x, y) {
+            if self.layout.folder_queue_all.inflate(2.0, 2.0).contains(x, y) {
                 self.core.handle(Command::BrowseAddAll);
                 self.invalidate(hwnd, self.layout.header);
                 return;
@@ -7741,7 +7741,7 @@ impl App {
             let drop_queue = self.folder_drop_over_queue;
             self.folder_drag = false;
             self.folder_drop_over_queue = false;
-            self.invalidate(hwnd, self.nav_rect(1).inflate(2.0));
+            self.invalidate(hwnd, self.nav_rect(1).inflate(2.0, 2.0));
             self.invalidate(hwnd, self.layout.header);
             if dragged {
                 if drop_queue {
@@ -8056,7 +8056,7 @@ impl App {
     pub fn begin_text_edit(&mut self, hwnd: HWND, index: usize) {
         self.text_edit_row = Some(index);
         if let Some(area) = self.text_edit_value_rect(index) {
-            self.invalidate(hwnd, area.inflate(2.0));
+            self.invalidate(hwnd, area.inflate(2.0, 2.0));
         }
     }
 
@@ -8143,7 +8143,7 @@ impl App {
         self.core.flush_settings();
         // The value cell and its frame return to the painted form.
         if let Some(area) = self.text_edit_value_rect(index) {
-            self.invalidate(hwnd, area.inflate(2.0));
+            self.invalidate(hwnd, area.inflate(2.0, 2.0));
         }
         self.invalidate_all(hwnd);
     }
@@ -8159,7 +8159,7 @@ impl App {
         // The native EDIT covers the value text, but the accent frame lives
         // outside it: repaint that row now so the frame is actually there.
         if let Some(area) = self.number_edit_value_rect(index) {
-            self.invalidate(hwnd, area.inflate(2.0));
+            self.invalidate(hwnd, area.inflate(2.0, 2.0));
         }
     }
 
@@ -8735,7 +8735,7 @@ impl App {
         }
         self.sidebar_scroll = next;
         self.invalidate(hwnd, self.layout.nav_viewport);
-        self.invalidate(hwnd, self.layout.nav_scrollbar.inflate(2.0));
+        self.invalidate(hwnd, self.layout.nav_scrollbar.inflate(2.0, 2.0));
     }
 
     /// Mouse wheel over the sidebar. Returns true when it consumed the wheel.
@@ -9373,10 +9373,10 @@ impl App {
     pub fn toggle_play(&mut self, hwnd: HWND) {
         self.core.handle(Command::PlayPause);
         self.last_tick = None;
-        self.invalidate(hwnd, self.layout.play.inflate(6.0));
+        self.invalidate(hwnd, self.layout.play.inflate(6.0, 6.0));
         if self.page == Page::NowPlaying {
             // The card action label flips between 播放 and 暂停.
-            self.invalidate(hwnd, self.layout.card_buttons[0].inflate(2.0));
+            self.invalidate(hwnd, self.layout.card_buttons[0].inflate(2.0, 2.0));
         }
     }
 
@@ -9410,7 +9410,7 @@ impl App {
         }
         self.core.handle(Command::SetVolume(after));
         self.invalidate(hwnd, self.layout.volume_hit);
-        self.invalidate(hwnd, self.layout.mute.inflate(2.0));
+        self.invalidate(hwnd, self.layout.mute.inflate(2.0, 2.0));
     }
 
     fn set_volume_to_x(&mut self, hwnd: HWND, x: f32) {
@@ -9420,8 +9420,8 @@ impl App {
         }
         let ratio = ((x - bar.left) / bar.width()).clamp(0.0, 1.0);
         self.core.handle(Command::SetVolume(ratio));
-        self.invalidate(hwnd, bar.inflate(10.0));
-        self.invalidate(hwnd, self.layout.mute.inflate(2.0));
+        self.invalidate(hwnd, bar.inflate(10.0, 10.0));
+        self.invalidate(hwnd, self.layout.mute.inflate(2.0, 2.0));
     }
 
     /// Show/hide the playback settings flyout.
@@ -9430,7 +9430,7 @@ impl App {
             return;
         }
         self.player_panel_open = open;
-        self.invalidate(hwnd, self.layout.player_settings.inflate(2.0));
+        self.invalidate(hwnd, self.layout.player_settings.inflate(2.0, 2.0));
         if !open {
             self.player_panel_closed = true;
             // The flyout floated above the lyric child; repaint that area.

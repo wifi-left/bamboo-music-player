@@ -18,11 +18,10 @@ use bamboo_native_ui::{
 
 use crate::app::{App, Page};
 use crate::layout;
-use crate::ui::{DownloadAction, Input};
+use crate::ui::DownloadAction;
 
 const ID_STATS_BG: WidgetId = WidgetId::new("page-stats-bg");
 const ID_SEARCH_PAGER: WidgetId = WidgetId::new("page-search-pager");
-const ID_SEARCH_FRAME: WidgetId = WidgetId::new("page-search-frame");
 const ID_PLACEHOLDER: WidgetId = WidgetId::new("page-placeholder");
 const ID_WALL: WidgetId = WidgetId::new("page-wall");
 const ID_LIST: WidgetId = WidgetId::new("page-list");
@@ -215,8 +214,6 @@ struct PageView {
     wall_scroll_max: f32,
     stats: StatsView,
     placeholder: Option<PlaceholderView>,
-    search_frame: Rect,
-    search_focused: bool,
     pager_rect: Rect,
     pager_label: String,
     pager_label_rect: Rect,
@@ -241,8 +238,6 @@ impl Default for PageView {
             wall_scroll_max: 0.0,
             stats: StatsView::default(),
             placeholder: None,
-            search_frame: Rect::default(),
-            search_focused: false,
             pager_rect: Rect::default(),
             pager_label: String::new(),
             pager_label_rect: Rect::default(),
@@ -461,8 +456,6 @@ fn build_page_view(app: &App) -> PageView {
             true,
             wall,
         );
-        view.search_frame = layout.online_search;
-        view.search_focused = app.ui.focused(Input::Search);
         view.pager_rect = layout.library_pager;
         view.pager_label = format!("第 {} 页", app.online_page() + 1);
         view.pager_label_rect = layout.library_page_label;
@@ -1003,58 +996,6 @@ impl Widget<crate::shell::ShellMsg> for PageButtonWidget {
         info.selected = Some(button.active);
         info.read_only = !button.enabled;
         Some(info)
-    }
-}
-
-struct SearchFrameWidget {
-    rect: Rect,
-    view: Rc<RefCell<PageView>>,
-}
-
-impl Widget<crate::shell::ShellMsg> for SearchFrameWidget {
-    fn id(&self) -> WidgetId {
-        ID_SEARCH_FRAME
-    }
-
-    fn rect(&self) -> Rect {
-        self.rect
-    }
-
-    fn set_rect(&mut self, rect: Rect) {
-        self.rect = rect;
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-
-    fn focusable(&self) -> bool {
-        false
-    }
-
-    fn interactive(&self) -> bool {
-        false
-    }
-
-    fn input(&mut self, _input: WidgetInput) -> Option<crate::shell::ShellMsg> {
-        None
-    }
-
-    fn paint(&self, ctx: &mut WidgetPaint<'_>, _state: &WidgetState) {
-        let pal = ctx.palette;
-        let focused = self.view.borrow().search_focused;
-        let border = if focused {
-            pal.accent
-        } else {
-            pal.explicit_border
-        };
-        ctx.canvas.fill_rect(self.rect, border);
-        ctx.canvas
-            .fill_rect(self.rect.inset(1.0, 1.0), pal.search_bg);
     }
 }
 
@@ -2168,11 +2109,6 @@ fn fixed_page_layout(app: &App, view: &PageView) -> Vec<(WidgetId, Rect, bool)> 
         layout.library_pager.bottom,
     ), app.page == Page::Search));
     out.push((
-        ID_SEARCH_FRAME,
-        layout.online_search,
-        app.page == Page::Search,
-    ));
-    out.push((
         ID_PLACEHOLDER,
         placeholder,
         view.placeholder.is_some(),
@@ -2255,15 +2191,6 @@ impl PageUi {
             },
             WidgetProps::new()
                 .visible(visible(ID_PLACEHOLDER))
-                .focusable(false),
-        );
-        ui.add_with(
-            SearchFrameWidget {
-                rect: rect(ID_SEARCH_FRAME),
-                view: self.view.clone(),
-            },
-            WidgetProps::new()
-                .visible(visible(ID_SEARCH_FRAME))
                 .focusable(false),
         );
         ui.add_with(
@@ -2389,7 +2316,6 @@ impl PageUi {
             let mut ids = vec![
                 ID_STATS_BG,
                 ID_SEARCH_PAGER,
-                ID_SEARCH_FRAME,
                 ID_PLACEHOLDER,
                 ID_WALL,
                 ID_LIST,

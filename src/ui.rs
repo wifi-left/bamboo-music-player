@@ -56,10 +56,6 @@ pub enum Target {
     SettingsText(usize),
     /// Settings page scrollbar for the generic rows.
     SettingsScrollbar,
-    /// Always-visible native text input (search box, queue filter, folder
-    /// address bar or the library-tab extensions field). Activating it gives
-    /// the EDIT keyboard focus; the gamepad also opens the touch keyboard.
-    Input(Input),
     /// Now Playing card: play/pause and open-file actions.
     CardPlay,
     CardOpen,
@@ -82,17 +78,6 @@ pub enum DownloadAction {
     Quality,
 }
 
-/// Native text inputs owned by the shell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Input {
-    Search,
-    Extensions,
-    /// Folder page address bar (path input).
-    FolderPath,
-    /// Numeric EDIT over a font-size step value.
-    SettingNumber,
-}
-
 /// Visual state of a button-like control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonState {
@@ -111,7 +96,6 @@ pub enum ButtonState {
 pub struct Interaction {
     hover: Option<Target>,
     pressed: Option<Target>,
-    focus: Option<Input>,
 }
 
 impl Interaction {
@@ -126,10 +110,6 @@ impl Interaction {
 
     pub fn pressed(&self, target: Target) -> bool {
         self.pressed == Some(target)
-    }
-
-    pub fn focused(&self, input: Input) -> bool {
-        self.focus == Some(input)
     }
 
     pub fn button_state(&self, target: Target, active: bool) -> ButtonState {
@@ -161,13 +141,6 @@ impl Interaction {
         let old = self.pressed;
         self.pressed = target;
         (old, target)
-    }
-
-    /// Replace the focused input. Returns the previous value.
-    pub fn set_focus(&mut self, focus: Option<Input>) -> Option<Input> {
-        let old = self.focus;
-        self.focus = focus;
-        old
     }
 
     /// Clear hover and press; returns the targets that need repainting.

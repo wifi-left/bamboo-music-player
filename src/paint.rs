@@ -34,7 +34,7 @@ use crate::app::{App, Page};
 use crate::core::util::image_util::RgbaImage;
 use crate::layout::{self, Rect};
 use crate::theme::Palette;
-use crate::ui::{ButtonState, Input, Target};
+use crate::ui::{ButtonState, Target};
 
 // GDI colors (COLORREF is 0x00BBGGRR).
 
@@ -720,13 +720,6 @@ impl Painter {
         }
         let controls = layout::library_controls(&layout);
         if app.page == Page::Library && hits(controls, dirty) {
-            // Bare native EDIT sits on top; draw the frame and buttons here.
-            let border = if app.ui.focused(Input::Search) {
-                self.pal.accent
-            } else {
-                self.pal.explicit_border
-            };
-            self.frame(hdc, layout.search, border, self.pal.search_bg, scale);
             let sort = format!("排序 · {} ▾", app.library_sort_label());
             self.button(
                 hdc,
@@ -799,14 +792,6 @@ impl Painter {
             layout.header.right + 4.0,
             layout.queue_import.bottom + 4.0,
         );
-        if app.page == Page::Queue && hits(layout.queue_filter.inflate(2.0, 2.0), dirty) {
-            let border = if app.ui.focused(Input::Search) {
-                self.pal.accent
-            } else {
-                self.pal.explicit_border
-            };
-            self.frame(hdc, layout.queue_filter, border, self.pal.search_bg, scale);
-        }
         if app.page == Page::Queue && hits(queue_controls, dirty) {
             self.button(
                 hdc,
@@ -876,14 +861,6 @@ impl Painter {
                 if hits(rect.inflate(2.0, 2.0), dirty) {
                     self.button(hdc, rect, label, scale, dpi, app.button_state(target, false));
                 }
-            }
-            if hits(layout.folder_address.inflate(2.0, 2.0), dirty) {
-                let border = if app.ui.focused(Input::FolderPath) {
-                    self.pal.accent
-                } else {
-                    self.pal.explicit_border
-                };
-                self.frame(hdc, layout.folder_address, border, self.pal.search_bg, scale);
             }
         }
     }
@@ -1570,14 +1547,6 @@ impl Painter {
                 scale,
                 dpi,
             );
-        }
-        if hits(settings.ext_edit.inflate(2.0, 2.0), dirty) {
-            let border = if app.ui.focused(Input::Extensions) {
-                self.pal.accent
-            } else {
-                self.pal.explicit_border
-            };
-            self.frame(hdc, settings.ext_edit, border, self.pal.search_bg, scale);
         }
         if hits(settings.add_folder, dirty) {
             self.button(
@@ -2552,11 +2521,6 @@ fn card_badges(track: Option<&crate::core::model::Track>) -> String {
         parts.push(extension.to_string_lossy().to_uppercase());
     }
     parts.join(" · ")
-}
-
-/// Background used by the native search EDIT so it blends with the frame.
-pub fn edit_background(pal: &Palette) -> COLORREF {
-    pal.search_bg
 }
 
 /// Text color used by native child controls.

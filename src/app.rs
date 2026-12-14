@@ -30,7 +30,7 @@ use crate::core::library::LibrarySort;
 use crate::core::model::{Page as CorePage, Track, TrackSource};
 use crate::layout::{self, Layout, Rect};
 use crate::pages::{PageButtonKind, PageMsg};
-use crate::ui::{ButtonState, DownloadAction, Input, Interaction, Target};
+use crate::ui::{ButtonState, DownloadAction, Interaction, Target};
 
 /// Snapshot delta used by `App::tick` to pick the smallest repaint regions.
 struct TickState {
@@ -1055,9 +1055,6 @@ pub struct App {    pub dpi: f32,
     number_edit_request: Option<usize>,
     /// Text row clicked; the shell shows the inline EDIT after the borrow.
     text_edit_request: Option<usize>,
-    /// Always-visible input box activated from the focus ring; the shell moves
-    /// keyboard focus to the matching native EDIT.
-    input_focus_request: Option<Input>,
     /// Desktop-lyrics background image picker requested.
     desktop_bg_pick_requested: bool,
     /// Desktop-lyrics font family picker requested.
@@ -1206,7 +1203,6 @@ impl App {
             text_edit_row: None,
             number_edit_request: None,
             text_edit_request: None,
-            input_focus_request: None,
             desktop_bg_pick_requested: false,
             desktop_font_pick_requested: false,
             desktop_trans_font_pick_requested: false,
@@ -1551,51 +1547,6 @@ impl App {
     /// Display row -> real queue index (filter may hide rows).
     pub fn queue_index(&self, display: usize) -> Option<usize> {
         self.queue_view.get(display).copied()
-    }
-
-    /// The always-visible native text input of the current page, if any. The
-    /// focus ring includes it so a controller-only user can reach the search
-    /// box, the queue filter, the folder address bar and the extensions field.
-    pub(crate) fn current_input_target(&self) -> Option<Input> {
-        match self.page {
-            Page::Library | Page::Search | Page::Queue => Some(Input::Search),
-            Page::Folders => Some(Input::FolderPath),
-            Page::Settings if self.settings_tab == SettingsTab::Library => {
-                Some(Input::Extensions)
-            }
-            _ => None,
-        }
-    }
-
-    fn input_rect(&self, input: Input) -> Option<Rect> {
-        match input {
-            Input::Search => Some(match self.page {
-                Page::Search => self.layout.online_search,
-                Page::Queue => self.layout.queue_filter,
-                _ => self.layout.search,
-            }),
-            Input::FolderPath => Some(self.layout.folder_address),
-            Input::Extensions => Some(layout::settings(&self.layout).ext_edit),
-            Input::SettingNumber => None,
-        }
-    }
-
-    /// Whether activating the target puts the user into text editing. Used to
-    /// open the touch keyboard for gamepad activation only (keyboard users can
-    /// type immediately after pressing Enter).
-    pub fn target_opens_text_input(&self, target: Target) -> bool {
-        match target {
-            Target::Input(_) => true,
-            Target::SettingsRow(index) => self
-                .settings_views()
-                .get(index)
-                .is_some_and(|view| matches!(view.kind, SettingKind::Text)),
-            _ => false,
-        }
-    }
-
-    pub fn take_input_focus_request(&mut self) -> Option<Input> {
-        self.input_focus_request.take()
     }
 
     /// Reveal the currently playing row in the queue viewport (when it is not
@@ -6561,10 +6512,6 @@ impl App {
                 layout::action_reset_rect(control).inflate(2.0, 2.0)
             }
             Target::SettingsScrollbar => layout::settings(&self.layout).scrollbar.inflate(2.0, 2.0),
-            Target::Input(input) => self
-                .input_rect(input)
-                .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0))
-                .inflate(2.0, 2.0),
             Target::FolderRemove(row) => {
                 let settings = layout::settings(&self.layout);
                 let row = layout::folder_row(&settings, row);
@@ -6677,16 +6624,6 @@ impl App {
             if let Some(new) = new {
                 self.invalidate(hwnd, self.target_rect(new));
             }
-        }
-    }
-
-    pub fn set_input_focus(&mut self, hwnd: HWND, input: Option<Input>) {
-        if self.ui.set_focus(input) != input {
-            self.invalidate(hwnd, self.layout.search.inflate(2.0, 2.0));
-            self.invalidate(hwnd, self.layout.online_search.inflate(2.0, 2.0));
-            self.invalidate(hwnd, self.layout.queue_filter.inflate(2.0, 2.0));
-            self.invalidate(hwnd, layout::settings(&self.layout).ext_edit.inflate(2.0, 2.0));
-            self.invalidate(hwnd, self.layout.folder_address.inflate(2.0, 2.0));
         }
     }
 
@@ -6928,17 +6865,6 @@ impl App {
     }
 
     pub fn on_click(&mut self, hwnd: HWND, x: f32, y: f32) {
-        // A synthetic click from the focus ring on an always-visible input box
-        // (real mouse clicks land on the child EDIT and never reach here).
-        if let Some(input) = self.current_input_target()
-            && self
-                .input_rect(input)
-                .is_some_and(|rect| rect.inflate(3.0, 3.0).contains(x, y))
-        {
-            self.input_focus_request = Some(input);
-            return;
-        }
-
         if self.page == Page::NowPlaying {
             if self.layout.lyric_buttons[0].inflate(2.0, 2.0).contains(x, y) {
                 self.pick_lyrics_requested = true;
@@ -8160,9 +8086,6 @@ impl App {
         // Page controls only: the sidebar and player bar are crate `Ui`
         // widgets in `shell.rs`; their order and weights live there.
         let mut page: Vec<Target> = Vec::new();
-        if let Some(input) = self.current_input_target() {
-            page.push(Target::Input(input));
-        }
         match self.page {
             Page::NowPlaying => page.extend([
                 Target::CardPlay,

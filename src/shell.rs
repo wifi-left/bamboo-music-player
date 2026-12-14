@@ -20,6 +20,7 @@ use bamboo_native_ui::{
 use windows::Win32::Foundation::HWND;
 
 use crate::app::{App, Page, SettingsTab};
+use crate::edits::{EditField, EditMsg, EditUi};
 use crate::pages::{PageMsg, PageUi};
 use crate::layout::NAV_ITEMS;
 use crate::ui::Target;
@@ -85,6 +86,7 @@ pub(crate) enum ShellMsg {
     SidebarScroll(f32),
     LegacyActivate(Target),
     Page(PageMsg),
+    Edit(EditMsg),
 }
 
 /// Display state the shell paint closures and dynamic accessibility nodes read.
@@ -689,6 +691,7 @@ fn player_focus_weights(app: &App) -> HashMap<WidgetId, i32> {
 pub(crate) struct ShellUi {
     pub(crate) ui: Ui<ShellMsg>,
     pages: PageUi,
+    edits: EditUi,
     model: Rc<RefCell<ShellModel>>,
     last_view: Option<ShellView>,
     rects: HashMap<WidgetId, Rect>,
@@ -1080,6 +1083,8 @@ impl ShellUi {
         }
         let pages = PageUi::new(app);
         pages.add_widgets(&mut ui);
+        let edits = EditUi::new();
+        edits.add_widgets(&mut ui);
 
         // Toast paints last so it stays above the shell chrome.
         {
@@ -1108,6 +1113,7 @@ impl ShellUi {
         let mut this = Self {
             ui,
             pages,
+            edits,
             model,
             last_view: None,
             rects,
@@ -1343,6 +1349,14 @@ impl ShellUi {
         }
     }
 
+    pub(crate) fn edit_hit(&self, pos: Point) -> bool {
+        self.edits.hit(&self.ui, pos)
+    }
+
+    pub(crate) fn clear_focus(&mut self, sink: &mut WindowHandle<'_>) -> bool {
+        self.ui.clear_focus(sink)
+    }
+
     pub(crate) fn focus_id(&self) -> Option<WidgetId> {
         self.ui.focus_id()
     }
@@ -1436,6 +1450,7 @@ impl ShellUi {
         self.mark_view_changes(old.as_ref(), &view);
         let protected_cover = self.cover_id;
         self.pages.sync(app, &mut self.ui, sink, protected_cover);
+        self.edits.sync(app, hwnd, &mut self.ui, sink);
         self.sync_proxies(app, sink);
 
         let app_focus = app.keyboard_focus();
@@ -1538,6 +1553,82 @@ impl ShellUi {
 
     pub(crate) fn wheel(&mut self, pos: Point, delta: f32, sink: &mut WindowHandle<'_>) -> bool {
         self.ui.wheel(pos, delta, sink)
+    }
+
+    pub(crate) fn char(&mut self, ch: char, sink: &mut WindowHandle<'_>) -> bool {
+        self.ui.char(ch, sink)
+    }
+
+    pub(crate) fn ime_compose(
+        &mut self,
+        text: &str,
+        cursor: usize,
+        sink: &mut WindowHandle<'_>,
+    ) -> bool {
+        self.ui.ime_compose(text, cursor, sink)
+    }
+
+    pub(crate) fn ime_commit(&mut self, text: &str, sink: &mut WindowHandle<'_>) -> bool {
+        self.ui.ime_commit(text, sink)
+    }
+
+    pub(crate) fn ime_delete_surrounding(
+        &mut self,
+        offset: i32,
+        nchars: usize,
+        sink: &mut WindowHandle<'_>,
+    ) -> bool {
+        self.ui.ime_delete_surrounding(offset, nchars, sink)
+    }
+
+    pub(crate) fn key_up(
+        &mut self,
+        key: KeyEvent,
+        sink: &mut WindowHandle<'_>,
+    ) -> bool {
+        self.ui.key_up(key, sink)
+    }
+
+    pub(crate) fn finish_inline_edit(
+        &mut self,
+        commit: bool,
+        sink: &mut WindowHandle<'_>,
+    ) -> Option<ShellMsg> {
+        self.ui.finish_inline_edit(commit, sink)
+    }
+
+    pub(crate) fn edit_text(&self, field: EditField) -> String {
+        self.edits.text(&self.ui, field)
+    }
+
+    pub(crate) fn text_editing(&self) -> bool {
+        self.edits.is_editing(&self.ui)
+    }
+
+    pub(crate) fn focus_is_text_field(&self) -> bool {
+        self.edits.focus_is_field(&self.ui)
+    }
+
+    pub(crate) fn focused_edit_field(&self) -> Option<EditField> {
+        self.edits.focused_field(&self.ui)
+    }
+
+    pub(crate) fn open_number_edit(
+        &mut self,
+        app: &App,
+        text: &str,
+        sink: &mut WindowHandle<'_>,
+    ) -> bool {
+        self.edits.open_number(app, text, &mut self.ui, sink)
+    }
+
+    pub(crate) fn open_text_edit(
+        &mut self,
+        app: &App,
+        text: &str,
+        sink: &mut WindowHandle<'_>,
+    ) -> bool {
+        self.edits.open_text(app, text, &mut self.ui, sink)
     }
 
     pub(crate) fn apply_a11y(

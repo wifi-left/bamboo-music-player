@@ -33,7 +33,6 @@ use windows::core::{BOOL, BSTR, Error, IUnknown, Interface, Result};
 
 use bamboo_native_ui::{A11yInfo, A11yRole};
 
-use crate::app::Page;
 use crate::ui::Target;
 
 /// Activate a control: `wparam` carries packed client coordinates.
@@ -249,16 +248,6 @@ fn control_name(app: &crate::app::App, target: Target) -> String {
         Target::LyricsBig => crate::i18n::tr("全屏歌词").to_string(),
         Target::LyricsEdit => crate::i18n::tr("编辑歌词").to_string(),
         Target::LyricsReload => crate::i18n::tr("重新加载歌词").to_string(),
-        Target::Input(input) => match input {
-            crate::ui::Input::Search => match app.page {
-                Page::Queue => crate::i18n::tr("筛选播放队列").to_string(),
-                Page::Search => crate::i18n::tr("搜索在线曲库").to_string(),
-                _ => crate::i18n::tr("搜索曲库").to_string(),
-            },
-            crate::ui::Input::Extensions => crate::i18n::tr("音频扩展名").to_string(),
-            crate::ui::Input::FolderPath => crate::i18n::tr("文件夹路径").to_string(),
-            crate::ui::Input::SettingNumber => crate::i18n::tr("数值输入").to_string(),
-        },
         Target::SettingsRow(index) => app
             .settings_views()
             .get(index)

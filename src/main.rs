@@ -13,6 +13,7 @@ mod accessibility;
 mod app;
 mod core;
 mod demo;
+mod edits;
 mod gamepad;
 mod layout;
 mod lyrics_editor_window;
@@ -64,10 +65,10 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Gdi::{
     CreateFontW, CreateSolidBrush, DeleteObject, FONT_CHARSET,
-    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, GetDC, GetMonitorInfoW,
-    GetTextMetricsW, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC,
-    ScreenToClient, SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
+    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, GetMonitorInfoW,
+    HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    ScreenToClient, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -93,7 +94,7 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL,
-    VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
+    VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -105,7 +106,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetParent, GetSystemMetrics,
     FindWindowW,
     GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
-    GetWindowTextW,
     HWND_TOPMOST, HMENU, IsIconic, IsWindowVisible, IsZoomed, KillTimer, MF_BYPOSITION,
     MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, GetMenuItemID, GetMenuState, GetMenuStringW, MoveWindow, PostMessageW, PostQuitMessage,
     SM_CXVIRTUALSCREEN,
@@ -113,11 +113,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_SHOWMINIMIZED, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SendMessageW,
     SetForegroundWindow, SetWindowDisplayAffinity,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINDOWPLACEMENT, WINDOW_EX_STYLE, WINDOW_STYLE, WPF_RESTORETOMAXIMIZED,
     WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU,
-    WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DEVICECHANGE,
+    WM_CREATE, WM_DESTROY, WM_DEVICECHANGE,
     WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HOTKEY,
     WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUSELECT,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY,
@@ -125,10 +125,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WM_UNINITMENUPOPUP, WM_WINDOWPOSCHANGED,
     LB_ADDSTRING, LB_GETCURSEL, LB_ITEMFROMPOINT, LB_SETCURSEL, LB_SETITEMHEIGHT, LBN_SELCHANGE,
     WNDPROC,
-    WS_CHILD, WS_VISIBLE, WM_CTLCOLORLISTBOX, WM_DRAWITEM,
+    WS_CHILD, WM_CTLCOLORLISTBOX, WM_DRAWITEM,
     WM_SETFONT,
 };
 use windows::UI::ViewManagement::Core::{CoreInputView, CoreInputViewKind};
+use windows::Win32::UI::WindowsAndMessaging::{
+    WM_CHAR, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT,
+    WM_IME_STARTCOMPOSITION, WM_KEYUP, WM_SYSCHAR,
+};
 use windows::core::{GUID, PCWSTR, w};
 
 use crate::app::{App, Page};
@@ -161,6 +165,7 @@ use crate::player_panel::{
     ACTION_TOGGLE_PITCH, PlayerPanel, WM_APP_PLAYER_ACTION,
 };
 use crate::paint::Painter;
+use crate::edits::{EditField, EditMsg};
 use crate::shell::ShellMsg;
 
 /// Number of global shortcut slots; order matches `ShortcutSlot::ALL`.
@@ -189,23 +194,7 @@ const SYSTEM_SYNC_INTERVAL: Duration = Duration::from_millis(250);
 /// Overlay hosts only send a position tick every 250 ms; syncing them at
 /// 50 ms keeps state changes responsive without rebuilding a snapshot at 60 Hz.
 const OVERLAY_SYNC_INTERVAL: Duration = Duration::from_millis(50);
-const ID_SEARCH: usize = 100;
-const ID_EXTENSIONS: usize = 101;
 const ID_SORT_LIST: usize = 102;
-const ID_SETTING_NUMBER: usize = 103;
-/// Inline text editor for settings rows (API address, proxy, credentials).
-const ID_SETTING_TEXT: usize = 106;
-/// Folder page address bar (native EDIT).
-const ID_FOLDER_PATH: usize = 104;
-/// Posted by the number-EDIT subclass when the user presses Enter / Escape.
-const WM_APP_NUMBER_COMMIT: u32 = WM_APP + 11;
-const WM_APP_NUMBER_CANCEL: u32 = WM_APP + 12;
-/// Posted by the inline text-EDIT subclass on Enter / Escape.
-const WM_APP_TEXT_COMMIT: u32 = WM_APP + 16;
-const WM_APP_TEXT_CANCEL: u32 = WM_APP + 17;
-/// Posted by the folder address-bar subclass on Enter / Escape.
-const WM_APP_FOLDER_GO: u32 = WM_APP + 13;
-const WM_APP_FOLDER_CANCEL: u32 = WM_APP + 14;
 
 /// Hovered row of the native sort LISTBOX (-1 = none). The subclass below
 /// updates it and invalidates the child; no parent state is touched.
@@ -245,151 +234,6 @@ unsafe extern "system" fn sort_list_proc(
     let procedure: WNDPROC = unsafe { std::mem::transmute(original) };
     unsafe { CallWindowProcW(procedure, hwnd, message, wparam, lparam) }
 }
-const EN_CHANGE: u16 = 0x0300;
-
-static NUMBER_ORIG_PROC: AtomicIsize = AtomicIsize::new(0);
-
-unsafe extern "system" fn number_edit_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if message == WM_KEYDOWN {
-        let key = wparam.0 as u16;
-        let parent = unsafe { GetParent(hwnd) }.unwrap_or_default();
-        if key == VK_RETURN.0 {
-            let _ = unsafe { PostMessageW(Some(parent), WM_APP_NUMBER_COMMIT, WPARAM(0), LPARAM(0)) };
-            return LRESULT(0);
-        }
-        if key == VK_ESCAPE.0 {
-            let _ = unsafe { PostMessageW(Some(parent), WM_APP_NUMBER_CANCEL, WPARAM(0), LPARAM(0)) };
-            return LRESULT(0);
-        }
-    }
-    let original = NUMBER_ORIG_PROC.load(Ordering::Relaxed);
-    if original == 0 {
-        return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
-    }
-    let procedure: WNDPROC = unsafe { std::mem::transmute(original) };
-    unsafe { CallWindowProcW(procedure, hwnd, message, wparam, lparam) }
-}
-
-static TEXT_ROW_ORIG_PROC: AtomicIsize = AtomicIsize::new(0);
-
-unsafe extern "system" fn text_row_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if message == WM_KEYDOWN {
-        let key = wparam.0 as u16;
-        let parent = unsafe { GetParent(hwnd) }.unwrap_or_default();
-        if key == VK_RETURN.0 {
-            let _ =
-                unsafe { PostMessageW(Some(parent), WM_APP_TEXT_COMMIT, WPARAM(0), LPARAM(0)) };
-            return LRESULT(0);
-        }
-        if key == VK_ESCAPE.0 {
-            let _ =
-                unsafe { PostMessageW(Some(parent), WM_APP_TEXT_CANCEL, WPARAM(0), LPARAM(0)) };
-            return LRESULT(0);
-        }
-    }
-    let original = TEXT_ROW_ORIG_PROC.load(Ordering::Relaxed);
-    if original == 0 {
-        return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
-    }
-    let procedure: WNDPROC = unsafe { std::mem::transmute(original) };
-    unsafe { CallWindowProcW(procedure, hwnd, message, wparam, lparam) }
-}
-
-static FOLDER_PATH_ORIG_PROC: AtomicIsize = AtomicIsize::new(0);
-
-unsafe extern "system" fn folder_path_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if message == WM_KEYDOWN {
-        let key = wparam.0 as u16;
-        let parent = unsafe { GetParent(hwnd) }.unwrap_or_default();
-        if key == VK_RETURN.0 {
-            let _ = unsafe { PostMessageW(Some(parent), WM_APP_FOLDER_GO, WPARAM(0), LPARAM(0)) };
-            return LRESULT(0);
-        }
-        if key == VK_ESCAPE.0 {
-            let _ = unsafe { PostMessageW(Some(parent), WM_APP_FOLDER_CANCEL, WPARAM(0), LPARAM(0)) };
-            return LRESULT(0);
-        }
-    }
-    let original = FOLDER_PATH_ORIG_PROC.load(Ordering::Relaxed);
-    if original == 0 {
-        return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
-    }
-    let procedure: WNDPROC = unsafe { std::mem::transmute(original) };
-    unsafe { CallWindowProcW(procedure, hwnd, message, wparam, lparam) }
-}
-
-/// Posted by the search EDIT subclass on Enter.
-pub(crate) const WM_APP_SEARCH_GO: u32 = WM_APP + 15;
-/// Posted by an always-visible EDIT on Escape: return focus to the player so
-/// the focus ring takes over again.
-pub(crate) const WM_APP_INPUT_ESCAPE: u32 = WM_APP + 24;
-
-static SEARCH_ORIG_PROC: AtomicIsize = AtomicIsize::new(0);
-
-unsafe extern "system" fn search_edit_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if message == WM_KEYDOWN {
-        let key = wparam.0 as u16;
-        let parent = unsafe { GetParent(hwnd) }.unwrap_or_default();
-        if key == VK_RETURN.0 {
-            let _ =
-                unsafe { PostMessageW(Some(parent), WM_APP_SEARCH_GO, WPARAM(0), LPARAM(0)) };
-            return LRESULT(0);
-        }
-        if key == VK_ESCAPE.0 {
-            let _ =
-                unsafe { PostMessageW(Some(parent), WM_APP_INPUT_ESCAPE, WPARAM(0), LPARAM(0)) };
-            return LRESULT(0);
-        }
-    }
-    let original = SEARCH_ORIG_PROC.load(Ordering::Relaxed);
-    if original == 0 {
-        return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
-    }
-    let procedure: WNDPROC = unsafe { std::mem::transmute(original) };
-    unsafe { CallWindowProcW(procedure, hwnd, message, wparam, lparam) }
-}
-
-static EXTENSIONS_ORIG_PROC: AtomicIsize = AtomicIsize::new(0);
-
-unsafe extern "system" fn extensions_edit_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if message == WM_KEYDOWN && wparam.0 as u16 == VK_ESCAPE.0 {
-        let parent = unsafe { GetParent(hwnd) }.unwrap_or_default();
-        let _ = unsafe { PostMessageW(Some(parent), WM_APP_INPUT_ESCAPE, WPARAM(0), LPARAM(0)) };
-        return LRESULT(0);
-    }
-    let original = EXTENSIONS_ORIG_PROC.load(Ordering::Relaxed);
-    if original == 0 {
-        return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
-    }
-    let procedure: WNDPROC = unsafe { std::mem::transmute(original) };
-    unsafe { CallWindowProcW(procedure, hwnd, message, wparam, lparam) }
-}
-
 /// Posted by the tray/overlay threads to wake the UI thread on demand.
 pub(crate) const WM_APP_WAKE: u32 = WM_APP + 1;
 /// Deferred confirmation for the statistics page reset button.
@@ -437,14 +281,6 @@ struct State {
     /// `--bench` / `--self-test` runs must not touch the user's session.
     persist: bool,
     started: Instant,
-    edit: HWND,
-    edit_extensions: HWND,
-    /// Native numeric EDIT shown over a font-size step value.
-    edit_number: HWND,
-    /// Native inline text EDIT over a text settings row (API address etc.).
-    edit_text_row: HWND,
-    /// Folder page address bar (path input; Enter navigates).
-    edit_folder: HWND,
     /// Native owner-drawn LISTBOX used as the library sort selector.
     sort_list: HWND,
     /// Row the tooltip target describes.
@@ -453,7 +289,6 @@ struct State {
     tooltip_setting: Option<usize>,
     shell: crate::shell::ShellUi,
     edit_font: HFONT,
-    edit_brush: HBRUSH,
     list_brush: HBRUSH,
     /// Palette used by the native EDIT/LISTBOX brushes above.
     palette: crate::theme::Palette,
@@ -850,6 +685,13 @@ fn crate_handles_main_message(message: u32) -> bool {
             | WM_GETMINMAXINFO
             | WM_GETOBJECT
             | WM_DROPFILES
+            | WM_CHAR
+            | WM_SYSCHAR
+            | WM_KEYUP
+            | WM_IME_SETCONTEXT
+            | WM_IME_STARTCOMPOSITION
+            | WM_IME_COMPOSITION
+            | WM_IME_ENDCOMPOSITION
             | WM_CLOSE
             | WM_DESTROY
             | WM_SYSCOMMAND
@@ -975,21 +817,6 @@ impl Host for MainHost {
         let dpi = if dpi > 0 { dpi as f32 } else { 96.0 };
         let font = create_edit_font(dpi);
         unsafe {
-            for edit in [
-                state.edit,
-                state.edit_extensions,
-                state.edit_number,
-                state.edit_text_row,
-                state.edit_folder,
-            ] {
-                SendMessageW(
-                    edit,
-                    WM_SETFONT,
-                    Some(WPARAM(font.0 as usize)),
-                    Some(LPARAM(1)),
-                );
-                set_edit_margins(edit, dpi);
-            }
             let _ = DeleteObject(HGDIOBJ(state.edit_font.0));
             let item_height = (crate::layout::SORT_ITEM_HEIGHT * dpi / 96.0).round() as isize;
             SendMessageW(
@@ -1320,11 +1147,94 @@ impl Host for MainHost {
             let State { app, shell, .. } = state;
             let (_focus_changed, message) = shell.apply_a11y(&action, window);
             if let Some(message) = message {
-                apply_shell_message(app, hwnd, message);
+                apply_shell_message(app, shell, hwnd, message);
             }
             shell.sync(app, hwnd, window);
             let focus = shell.focus_id();
             window.a11y_focus(focus);
+        }
+    }
+
+    fn event(
+        &mut self,
+        event: &bamboo_native_ui::Event,
+        window: &mut WindowHandle<'_>,
+    ) -> bool {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        let Some(state) = (unsafe { state_mut(hwnd) }) else {
+            return false;
+        };
+        match event {
+            bamboo_native_ui::Event::Char(ch) => {
+                let handled = {
+                    let State { shell, .. } = state;
+                    shell.char(*ch, window)
+                };
+                if handled {
+                    let _ = unsafe { drive_shell(state, hwnd, window) };
+                    unsafe { sync_shell_state(hwnd, window) };
+                }
+                handled
+            }
+            bamboo_native_ui::Event::KeyUp(key) => {
+                let handled = {
+                    let State { shell, .. } = state;
+                    shell.key_up(*key, window)
+                };
+                if handled {
+                    let _ = unsafe { drive_shell(state, hwnd, window) };
+                    unsafe { sync_shell_state(hwnd, window) };
+                }
+                handled
+            }
+            _ => false,
+        }
+    }
+
+    fn ime_compose(&mut self, text: &str, cursor: usize, window: &mut WindowHandle<'_>) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            let handled = {
+                let State { shell, .. } = state;
+                shell.ime_compose(text, cursor, window)
+            };
+            if handled {
+                let _ = unsafe { drive_shell(state, hwnd, window) };
+                unsafe { sync_shell_state(hwnd, window) };
+            }
+        }
+    }
+
+    fn ime_commit(&mut self, text: &str, window: &mut WindowHandle<'_>) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            let handled = {
+                let State { shell, .. } = state;
+                shell.ime_commit(text, window)
+            };
+            if handled {
+                let _ = unsafe { drive_shell(state, hwnd, window) };
+                unsafe { sync_shell_state(hwnd, window) };
+            }
+        }
+    }
+
+    fn ime_delete_surrounding(
+        &mut self,
+        offset: i32,
+        nchars: usize,
+        window: &mut WindowHandle<'_>,
+    ) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            let handled = {
+                let State { shell, .. } = state;
+                shell.ime_delete_surrounding(offset, nchars, window)
+            };
+            if handled {
+                let _ = unsafe { drive_shell(state, hwnd, window) };
+                unsafe { sync_shell_state(hwnd, window) };
+            }
         }
     }
 
@@ -1473,84 +1383,11 @@ fn start_main(hwnd: HWND, mode: Mode) -> windows::core::Result<()> {
         if mode.page.is_some() || mode.folder.is_some() {
             model.core.session.page = session_page;
         }
-        // Native search box: a bare EDIT with a self-drawn frame. IME,
-        // selection and clipboard stay with the system control.
-        let edit_font = create_edit_font(dpi);
         let palette = model.palette();
-        let edit_brush = CreateSolidBrush(crate::paint::edit_background(&palette));
+        // MFC-style child control: the sort selector is its own LISTBOX, not
+        // a painted overlay, so it handles hover/selection/erase itself.
+        let edit_font = create_edit_font(dpi);
         let list_brush = CreateSolidBrush(crate::paint::list_background(&palette));
-        let edit = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("EDIT"),
-            w!(""),
-            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x0080), // ES_AUTOHSCROLL
-            0,
-            0,
-            10,
-            10,
-            Some(hwnd),
-            Some(HMENU(ID_SEARCH as *mut _)),
-            Some(hinstance),
-            None,
-        )?;
-        let edit_extensions = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("EDIT"),
-            w!(""),
-            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x0080),
-            0,
-            0,
-            10,
-            10,
-            Some(hwnd),
-            Some(HMENU(ID_EXTENSIONS as *mut _)),
-            Some(hinstance),
-            None,
-        )?;
-        let edit_number = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("EDIT"),
-            w!(""),
-            WS_CHILD | WINDOW_STYLE(0x0001), // ES_CENTER, hidden until editing
-            0,
-            0,
-            10,
-            10,
-            Some(hwnd),
-            Some(HMENU(ID_SETTING_NUMBER as *mut _)),
-            Some(hinstance),
-            None,
-        )?;
-        let edit_text_row = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("EDIT"),
-            w!(""),
-            WS_CHILD | WINDOW_STYLE(0x0080), // ES_AUTOHSCROLL, hidden until editing
-            0,
-            0,
-            10,
-            10,
-            Some(hwnd),
-            Some(HMENU(ID_SETTING_TEXT as *mut _)),
-            Some(hinstance),
-            None,
-        )?;
-        let edit_folder = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("EDIT"),
-            w!(""),
-            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x0080), // ES_AUTOHSCROLL
-            0,
-            0,
-            10,
-            10,
-            Some(hwnd),
-            Some(HMENU(ID_FOLDER_PATH as *mut _)),
-            Some(hinstance),
-            None,
-        )?;
-        // MFC-style child control: the sort selector is its own LISTBOX, not a
-        // painted overlay, so it handles hover/selection/erase itself.
         let sort_list = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("LISTBOX"),
@@ -1606,103 +1443,6 @@ fn start_main(hwnd: HWND, mode: Mode) -> windows::core::Result<()> {
             let original = SetWindowLongPtrW(sort_list, GWLP_WNDPROC, sort_list_proc as *const () as isize);
             SORT_ORIG_PROC.store(original, Ordering::Relaxed);
         }
-        {
-            SendMessageW(
-                edit,
-                WM_SETFONT,
-                Some(WPARAM(edit_font.0 as usize)),
-                Some(LPARAM(1)),
-            );
-            SendMessageW(
-                edit_extensions,
-                WM_SETFONT,
-                Some(WPARAM(edit_font.0 as usize)),
-                Some(LPARAM(1)),
-            );
-            SendMessageW(
-                edit_number,
-                WM_SETFONT,
-                Some(WPARAM(edit_font.0 as usize)),
-                Some(LPARAM(1)),
-            );
-            SendMessageW(
-                edit_text_row,
-                WM_SETFONT,
-                Some(WPARAM(edit_font.0 as usize)),
-                Some(LPARAM(1)),
-            );
-            SendMessageW(
-                edit_folder,
-                WM_SETFONT,
-                Some(WPARAM(edit_font.0 as usize)),
-                Some(LPARAM(1)),
-            );
-            SendMessageW(
-                edit_text_row,
-                WM_SETFONT,
-                Some(WPARAM(edit_font.0 as usize)),
-                Some(LPARAM(1)),
-            );
-            // EM_LIMITTEXT
-            SendMessageW(edit, 0x00C5, Some(WPARAM(200)), Some(LPARAM(0)));
-            SendMessageW(
-                edit_extensions,
-                0x00C5,
-                Some(WPARAM(400)),
-                Some(LPARAM(0)),
-            );
-            SendMessageW(edit_number, 0x00C5, Some(WPARAM(8)), Some(LPARAM(0)));
-            SendMessageW(edit_text_row, 0x00C5, Some(WPARAM(2048)), Some(LPARAM(0)));
-            SendMessageW(edit_folder, 0x00C5, Some(WPARAM(1024)), Some(LPARAM(0)));
-            set_edit_margins(edit, dpi);
-            set_edit_margins(edit_extensions, dpi);
-            set_edit_margins(edit_number, dpi);
-            set_edit_margins(edit_text_row, dpi);
-            set_edit_margins(edit_folder, dpi);
-            let original = SetWindowLongPtrW(
-                edit_number,
-                GWLP_WNDPROC,
-                number_edit_proc as *const () as isize,
-            );
-            NUMBER_ORIG_PROC.store(original, Ordering::Relaxed);
-            let original = SetWindowLongPtrW(
-                edit_text_row,
-                GWLP_WNDPROC,
-                text_row_proc as *const () as isize,
-            );
-            TEXT_ROW_ORIG_PROC.store(original, Ordering::Relaxed);
-            let original = SetWindowLongPtrW(
-                edit,
-                GWLP_WNDPROC,
-                search_edit_proc as *const () as isize,
-            );
-            SEARCH_ORIG_PROC.store(original, Ordering::Relaxed);
-            let original = SetWindowLongPtrW(
-                edit_folder,
-                GWLP_WNDPROC,
-                folder_path_proc as *const () as isize,
-            );
-            FOLDER_PATH_ORIG_PROC.store(original, Ordering::Relaxed);
-            let original = SetWindowLongPtrW(
-                edit_extensions,
-                GWLP_WNDPROC,
-                extensions_edit_proc as *const () as isize,
-            );
-            EXTENSIONS_ORIG_PROC.store(original, Ordering::Relaxed);
-            // EM_SETCUEBANNER (ignored on systems without comctl32 v6).
-            SendMessageW(
-                edit,
-                0x1501,
-                Some(WPARAM(1)),
-                Some(LPARAM(w!("搜索曲库…").0 as isize)),
-            );
-            SendMessageW(
-                edit_folder,
-                0x1501,
-                Some(WPARAM(1)),
-                Some(LPARAM(w!("输入路径，按 Enter 跳转").0 as isize)),
-            );
-        }
 
         let tray_quit = Arc::new(AtomicBool::new(false));
         let tray_lang = model.core.settings.language;
@@ -1733,7 +1473,6 @@ fn start_main(hwnd: HWND, mode: Mode) -> windows::core::Result<()> {
         } else {
             None
         };
-        let palette = model.palette();
         let shell = crate::shell::ShellUi::new(&model);
         let state = Box::new(State {
             app: model,
@@ -1764,17 +1503,11 @@ fn start_main(hwnd: HWND, mode: Mode) -> windows::core::Result<()> {
             painted: false,
             persist: mode.bench.is_none() && !mode.self_test,
             started: Instant::now(),
-            edit,
-            edit_extensions,
-            edit_number,
-            edit_text_row,
-            edit_folder,
             sort_list,
             tooltip_row: None,
             tooltip_setting: None,
             shell,
             edit_font,
-            edit_brush,
             list_brush,
             palette,
             mini_key: None,
@@ -2056,91 +1789,12 @@ fn create_edit_font(dpi: f32) -> HFONT {
     }
 }
 
-fn edit_text(hwnd: HWND) -> String {
-    let mut buffer = vec![0u16; 256];
-    let written = unsafe { GetWindowTextW(hwnd, &mut buffer) };
-    let written = written.max(0) as usize;
-    String::from_utf16_lossy(&buffer[..written.min(buffer.len())])
-}
-
-/// Line height the edit's current font really needs, measured in the edit's
-/// own DC. Guessing from the DIP size clipped descenders whenever the DC and
-/// the DPI used for the font disagreed (a DPI-unaware process scales fonts
-/// again when the edit paints).
-fn edit_line_height(edit: HWND, fallback: i32) -> i32 {
-    unsafe {
-        let dc = GetDC(Some(edit));
-        if dc.is_invalid() {
-            return fallback;
-        }
-        // WM_GETFONT
-        let font = SendMessageW(edit, 0x0031, Some(WPARAM(0)), Some(LPARAM(0)));
-        let old = if font.0 == 0 {
-            HGDIOBJ::default()
-        } else {
-            SelectObject(dc, HGDIOBJ(font.0 as *mut std::ffi::c_void))
-        };
-        let mut metrics = TEXTMETRICW::default();
-        let measured = GetTextMetricsW(dc, &mut metrics).as_bool();
-        if !old.0.is_null() {
-            SelectObject(dc, old);
-        }
-        let _ = ReleaseDC(Some(edit), dc);
-        if measured {
-            (metrics.tmHeight + metrics.tmExternalLeading).max(1)
-        } else {
-            fallback
-        }
-    }
-}
-
-fn place_edit(edit: HWND, area: crate::layout::Rect, scale: f32) {
-    // A single-line EDIT draws its text at the top of its client area. Size
-    // the control to the measured line height plus a small padding, then
-    // centre that box inside the painted frame so descenders have room.
-    let x = ((area.left + 1.0) * scale).round() as i32;
-    let width = (((area.width() - 2.0) * scale).round() as i32).max(10);
-    let frame_top = (area.top * scale).round() as i32;
-    let frame_height = (area.height() * scale).round() as i32;
-    let estimated = (13.0 * scale).round() as i32;
-    let line = edit_line_height(edit, estimated);
-    // Keep clear of the frame's rounded border: the child window is painted
-    // on top of the parent, so an edit that reaches the frame edge hides the
-    // bottom border line entirely.
-    let height = (line + 6).min((frame_height - 8).max(10));
-    // A single-line EDIT paints its text at the top of its client area, so
-    // place the *text block* at the frame's vertical centre instead of
-    // centring the control (that left the text visibly too high).
-    let text_top = (frame_height - line).max(0) / 2;
-    let desired = frame_top + (text_top - 1).max(1);
-    let max_top = frame_top + (frame_height - 4 - height).max(0);
-    let y = desired
-        .min(max_top)
-        .max(frame_top + 4)
-        .min(frame_top + (frame_height - height).max(0));
-    let _ = unsafe { MoveWindow(edit, x, y, width, height.max(10), true) };
-}
-
 fn place_window(hwnd: HWND, area: crate::layout::Rect, scale: f32) {
     let x = (area.left * scale).round() as i32;
     let y = (area.top * scale).round() as i32;
     let width = ((area.width() * scale).round() as i32).max(10);
     let height = ((area.height() * scale).round() as i32).max(10);
     let _ = unsafe { MoveWindow(hwnd, x, y, width, height, true) };
-}
-
-fn set_edit_margins(edit: HWND, dpi: f32) {
-    // EM_SETMARGINS: 8 DIP of left/right text padding.
-    let margin = (8.0 * dpi / 96.0).round().max(2.0) as u32;
-    let value = margin | (margin << 16);
-    let _ = unsafe {
-        SendMessageW(
-            edit,
-            0x00D3,
-            Some(WPARAM(3)), // EC_LEFTMARGIN | EC_RIGHTMARGIN
-            Some(LPARAM(value as isize)),
-        )
-    };
 }
 
 /// Repaint one region immediately. Used when a child window hides: the parent
@@ -2165,13 +1819,8 @@ fn track_mouse_leave(hwnd: HWND) {
     let _ = unsafe { TrackMouseEvent(&mut event) };
 }
 
-fn set_edit_text(edit: HWND, text: &str) {
-    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    let _ = unsafe { SetWindowTextW(edit, windows::core::PCWSTR(wide.as_ptr())) };
-}
-
-/// Recreate the native EDIT/LISTBOX brushes when the theme changes, and ask
-/// the control to repaint so the new background is visible immediately.
+/// Recreate the native LISTBOX brush when the theme changes, and ask the
+/// control to repaint so the new background is visible immediately.
 fn sync_native_brushes(state: &mut State) {
     let palette = state.app.palette();
     if palette == state.palette {
@@ -2179,84 +1828,12 @@ fn sync_native_brushes(state: &mut State) {
     }
     state.palette = palette;
     unsafe {
-        let _ = DeleteObject(HGDIOBJ(state.edit_brush.0));
         let _ = DeleteObject(HGDIOBJ(state.list_brush.0));
     }
-    state.edit_brush = unsafe { CreateSolidBrush(crate::paint::edit_background(&palette)) };
     state.list_brush = unsafe { CreateSolidBrush(crate::paint::list_background(&palette)) };
     unsafe {
-        let _ = InvalidateRect(Some(state.edit), None, true);
-        let _ = InvalidateRect(Some(state.edit_extensions), None, true);
-        let _ = InvalidateRect(Some(state.edit_number), None, true);
-        let _ = InvalidateRect(Some(state.edit_text_row), None, true);
-        let _ = InvalidateRect(Some(state.edit_folder), None, true);
         let _ = InvalidateRect(Some(state.sort_list), None, true);
     }
-}
-
-/// Show/position the numeric EDIT over a font-size step value, or hide it.
-fn sync_number_edit(state: &mut State, hwnd: HWND) {
-    let scale = state.app.dpi / 96.0;
-    let active = state.app.page == crate::app::Page::Settings
-        && state.app.settings_tab != crate::app::SettingsTab::Library;
-    let was_visible = unsafe { IsWindowVisible(state.edit_number) }.as_bool();
-    if !active {
-        // Switching page/tab changes the row -> field mapping; never commit.
-        if was_visible {
-            let _ = unsafe { ShowWindow(state.edit_number, SW_HIDE) };
-            let _ = unsafe { SetFocus(Some(hwnd)) };
-        }
-        state.app.number_edit_row = None;
-        return;
-    }
-    let Some(area) = state
-        .app
-        .number_edit_row
-        .and_then(|index| state.app.number_edit_value_rect(index))
-    else {
-        // The row scrolled out of view: commit what the user typed.
-        if was_visible {
-            let text = edit_text(state.edit_number);
-            state.app.commit_number_edit(hwnd, &text);
-            let _ = unsafe { ShowWindow(state.edit_number, SW_HIDE) };
-            let _ = unsafe { SetFocus(Some(hwnd)) };
-        }
-        state.app.number_edit_row = None;
-        return;
-    };
-    place_edit(state.edit_number, area.inset(1.0, 1.0), scale);
-    let _ = unsafe { ShowWindow(state.edit_number, SW_SHOW) };
-}
-
-fn sync_text_edit(state: &mut State, hwnd: HWND) {
-    let scale = state.app.dpi / 96.0;
-    let active = state.app.page == crate::app::Page::Settings
-        && state.app.settings_tab != crate::app::SettingsTab::Library;
-    let was_visible = unsafe { IsWindowVisible(state.edit_text_row) }.as_bool();
-    if !active {
-        if was_visible {
-            let _ = unsafe { ShowWindow(state.edit_text_row, SW_HIDE) };
-            let _ = unsafe { SetFocus(Some(hwnd)) };
-        }
-        state.app.text_edit_row = None;
-        return;
-    }
-    let Some(area) = state
-        .app
-        .text_edit_row
-        .and_then(|index| state.app.text_edit_value_rect(index))
-    else {
-        if was_visible {
-            let text = edit_text(state.edit_text_row);
-            state.app.commit_text_edit(hwnd, &text);
-            let _ = unsafe { ShowWindow(state.edit_text_row, SW_HIDE) };
-            let _ = unsafe { SetFocus(Some(hwnd)) };
-        }
-        state.app.text_edit_row = None;
-        return;
-    };
-    place_edit(state.edit_text_row, area.inset(1.0, 1.0), scale);
-    let _ = unsafe { ShowWindow(state.edit_text_row, SW_SHOW) };
 }
 
 fn restore_window(state: &mut State, hwnd: HWND) {
@@ -2265,121 +1842,15 @@ fn restore_window(state: &mut State, hwnd: HWND) {
     sync_panel(state, hwnd);
     sync_lyrics(state, hwnd);
     sync_edit_boxes(state, hwnd);
-    sync_inline_edits(state, hwnd);
     unsafe { sync_timer(hwnd) };
 }
 
-fn sync_inline_edits(state: &mut State, hwnd: HWND) {
-    sync_number_edit(state, hwnd);
-    sync_text_edit(state, hwnd);
-}
-
-/// Show/position the two native EDITs for the current page. Only the library
-/// and settings pages use them; elsewhere they hide so keyboard focus returns
-/// to the main window.
+/// Position the native sort LISTBOX for the library page. Text inputs are
+/// framework-painted fields owned by `edits.rs` and synced with the shell.
 fn sync_edit_boxes(state: &mut State, hwnd: HWND) {
     sync_native_brushes(state);
     let scale = state.app.dpi / 96.0;
     let page = state.app.page;
-    let page_changed = state.last_page != Some(page);
-
-    if page == crate::app::Page::Library || page == crate::app::Page::Search {
-        let area = if page == crate::app::Page::Search {
-            state.app.layout.online_search
-        } else {
-            state.app.layout.search
-        };
-        place_edit(state.edit, area, scale);
-        let _ = unsafe { ShowWindow(state.edit, SW_SHOW) };
-        if page_changed {
-            // The edit frame is painted by the parent around the child. A
-            // stale exposed-rect cache can leave that thin strip unpainted
-            // after a page switch; repaint it unconditionally.
-            state.app.invalidate_force(hwnd, area.inflate(6.0, 6.0));
-            let (text, cue) = if page == crate::app::Page::Search {
-                (
-                    state.app.core.snapshot().online.query.clone(),
-                    w!("搜索在线曲库，或粘贴链接后回车…"),
-                )
-            } else {
-                (
-                    state.app.core.library_search_text().to_string(),
-                    w!("搜索曲库…"),
-                )
-            };
-            set_edit_text(state.edit, &text);
-            unsafe {
-                SendMessageW(
-                    state.edit,
-                    0x1501,
-                    Some(WPARAM(1)),
-                    Some(LPARAM(cue.0 as isize)),
-                );
-            }
-        }
-    } else if page == crate::app::Page::Queue {
-        place_edit(state.edit, state.app.layout.queue_filter, scale);
-        let _ = unsafe { ShowWindow(state.edit, SW_SHOW) };
-        if page_changed {
-            state
-                .app
-                .invalidate_force(hwnd, state.app.layout.queue_filter.inflate(6.0, 6.0));
-            let text = state.app.queue_filter_text().to_string();
-            set_edit_text(state.edit, &text);
-            unsafe {
-                SendMessageW(
-                    state.edit,
-                    0x1501,
-                    Some(WPARAM(1)),
-                    Some(LPARAM(w!("筛选队列…").0 as isize)),
-                );
-            }
-        }
-    } else {
-        let _ = unsafe { ShowWindow(state.edit, SW_HIDE) };
-    }
-
-    // Folder address bar: always visible on the folder page. Do not overwrite
-    // what the user is typing; sync the path only when the field is not
-    // focused (navigation via toolbar/rows) or the page was just entered.
-    if page == crate::app::Page::Folders {
-        place_edit(state.edit_folder, state.app.layout.folder_address, scale);
-        let _ = unsafe { ShowWindow(state.edit_folder, SW_SHOW) };
-        if page_changed {
-            state
-                .app
-                .invalidate_force(hwnd, state.app.layout.folder_address.inflate(6.0, 6.0));
-        }
-        let focused = state.app.ui.focused(crate::ui::Input::FolderPath);
-        if page_changed || !focused {
-            let text = state.app.folder_address_text();
-            if edit_text(state.edit_folder) != text {
-                set_edit_text(state.edit_folder, &text);
-            }
-        }
-    } else {
-        let _ = unsafe { ShowWindow(state.edit_folder, SW_HIDE) };
-    }
-
-    if page == crate::app::Page::Settings
-        && state.app.settings_tab == crate::app::SettingsTab::Library
-    {
-        if state.last_page != Some(crate::app::Page::Settings) {
-            let text = state.app.settings_extensions_text();
-            set_edit_text(state.edit_extensions, &text);
-        }
-        let area = crate::layout::settings(&state.app.layout).ext_edit;
-        let was_visible = unsafe { IsWindowVisible(state.edit_extensions) }.as_bool();
-        place_edit(state.edit_extensions, area, scale);
-        let _ = unsafe { ShowWindow(state.edit_extensions, SW_SHOW) };
-        if !was_visible {
-            // Entering this tab shows the edit; repaint its frame outside the
-            // occlusion cache (same issue as the queue filter strip).
-            state.app.invalidate_force(hwnd, area.inflate(6.0, 6.0));
-        }
-    } else {
-        let _ = unsafe { ShowWindow(state.edit_extensions, SW_HIDE) };
-    }
     // Native sort LISTBOX: only exists on the library page, under the button.
     // Use the actual child visibility: the open flag is already cleared by the
     // click that closes the menu, so it cannot tell us whether pixels remain.
@@ -2417,7 +1888,6 @@ fn sync_edit_boxes(state: &mut State, hwnd: HWND) {
         repaint_region_now(hwnd, menu, scale);
     }
     state.last_page = Some(page);
-    sync_inline_edits(state, hwnd);
     sync_lyrics(state, hwnd);
     sync_panel(state, hwnd);
     update_tooltip_hover(hwnd, state);
@@ -5983,15 +5453,9 @@ unsafe fn legacy_cleanup(hwnd: HWND) {
         state.app.core.save_now();
         state.lyrics_editor = None;
         state.lyrics_window = None;
-        let _ = unsafe { DestroyWindow(state.edit) };
-        let _ = unsafe { DestroyWindow(state.edit_extensions) };
-        let _ = unsafe { DestroyWindow(state.edit_number) };
-        let _ = unsafe { DestroyWindow(state.edit_text_row) };
-        let _ = unsafe { DestroyWindow(state.edit_folder) };
         let _ = unsafe { DestroyWindow(state.sort_list) };
         unsafe {
             let _ = DeleteObject(HGDIOBJ(state.edit_font.0));
-            let _ = DeleteObject(HGDIOBJ(state.edit_brush.0));
             let _ = DeleteObject(HGDIOBJ(state.list_brush.0));
         }
     }
@@ -6015,7 +5479,7 @@ fn shell_close_panel(app: &mut App, hwnd: HWND) {
 }
 
 /// Apply one message emitted by a shell widget or page-focus proxy.
-fn apply_shell_message(app: &mut App, hwnd: HWND, msg: ShellMsg) {
+fn apply_shell_message(app: &mut App, shell: &mut crate::shell::ShellUi, hwnd: HWND, msg: ShellMsg) {
     match msg {
         ShellMsg::Navigate(index) => {
             let Some(page) = Page::ALL.get(index).copied() else {
@@ -6112,6 +5576,121 @@ fn apply_shell_message(app: &mut App, hwnd: HWND, msg: ShellMsg) {
         ShellMsg::Page(message) => {
             app.handle_page_message(hwnd, message);
         }
+        ShellMsg::Edit(message) => {
+            apply_edit_message(app, shell, hwnd, message);
+        }
+    }
+}
+
+fn search_commit(app: &mut App, hwnd: HWND, text: &str) {
+    if app.page == Page::Search {
+        let trimmed = text.trim().to_string();
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            app.core.handle(crate::core::app::Command::OpenUrl(trimmed));
+        } else {
+            app.core
+                .handle(crate::core::app::Command::OnlineSetQuery(text.to_string()));
+            let limit = app.online_page_size() as u32;
+            app.core.handle(crate::core::app::Command::OnlineSearch {
+                query: trimmed,
+                offset: 0,
+                limit,
+            });
+        }
+        app.reset_list_scroll(hwnd);
+    } else {
+        app.core
+            .handle(crate::core::app::Command::LibrarySearch(text.to_string()));
+        app.reset_list_scroll(hwnd);
+        app.core
+            .handle(crate::core::app::Command::LibraryRefresh);
+    }
+}
+
+fn apply_edit_message(
+    app: &mut App,
+    shell: &mut crate::shell::ShellUi,
+    hwnd: HWND,
+    msg: EditMsg,
+) {
+    match msg {
+        EditMsg::Changed(field) => {
+            let text = shell.edit_text(field);
+            match field {
+                EditField::Search => {
+                    if app.page == Page::Queue {
+                        app.set_queue_filter(hwnd, text);
+                    } else if app.page == Page::Search {
+                        app.core
+                            .handle(crate::core::app::Command::OnlineSetQuery(text));
+                        app.reset_list_scroll(hwnd);
+                        let _ = unsafe { SetTimer(Some(hwnd), SEARCH_TIMER, 350, None) };
+                    } else if app.page == Page::Library {
+                        app.core
+                            .handle(crate::core::app::Command::LibrarySearch(text));
+                        app.reset_list_scroll(hwnd);
+                        let _ = unsafe { SetTimer(Some(hwnd), SEARCH_TIMER, 220, None) };
+                    }
+                }
+                EditField::Extensions => {
+                    let _ = unsafe { SetTimer(Some(hwnd), EXTENSIONS_TIMER, 450, None) };
+                }
+                _ => {}
+            }
+        }
+        EditMsg::Commit(field) => {
+            let text = shell.edit_text(field);
+            match field {
+                EditField::Extensions => {
+                    let _ = unsafe { KillTimer(Some(hwnd), EXTENSIONS_TIMER) };
+                    app.core
+                        .handle(crate::core::app::Command::LibrarySetExtensions(text));
+                    app.invalidate_all(hwnd);
+                }
+                EditField::SettingNumber => app.commit_number_edit(hwnd, &text),
+                EditField::SettingText => app.commit_text_edit(hwnd, &text),
+                EditField::Search | EditField::FolderPath => {}
+            }
+        }
+        EditMsg::Key(field, vk) => {
+            let text = shell.edit_text(field);
+            match vk {
+                0x0D => match field {
+                    EditField::Search => search_commit(app, hwnd, &text),
+                    EditField::SettingNumber => app.commit_number_edit(hwnd, &text),
+                    EditField::SettingText => app.commit_text_edit(hwnd, &text),
+                    EditField::FolderPath => {
+                        let trimmed = text.trim().trim_matches('"').to_string();
+                        let target = if trimmed.is_empty() {
+                            None
+                        } else {
+                            let path = std::path::PathBuf::from(trimmed);
+                            Some(if path.is_file() {
+                                path.parent()
+                                    .map(|parent| parent.to_path_buf())
+                                    .unwrap_or(path)
+                            } else {
+                                path
+                            })
+                        };
+                        app.folder_go(hwnd, target);
+                    }
+                    EditField::Extensions => {}
+                },
+                0x1B => match field {
+                    EditField::Search => {
+                        let _ = unsafe { KillTimer(Some(hwnd), SEARCH_TIMER) };
+                    }
+                    EditField::Extensions => {
+                        let _ = unsafe { KillTimer(Some(hwnd), EXTENSIONS_TIMER) };
+                    }
+                    EditField::SettingNumber => app.cancel_number_edit(hwnd),
+                    EditField::SettingText => app.cancel_text_edit(hwnd),
+                    EditField::FolderPath => {}
+                },
+                _ => {}
+            }
+        }
     }
 }
 
@@ -6123,7 +5702,7 @@ unsafe fn drive_shell(state: &mut State, hwnd: HWND, window: &mut WindowHandle<'
         return false;
     }
     for msg in messages {
-        apply_shell_message(app, hwnd, msg);
+        apply_shell_message(app, shell, hwnd, msg);
     }
     shell.sync(app, hwnd, window);
     let focus = shell.focus_id();
@@ -6161,6 +5740,16 @@ unsafe fn handle_focus_key(
     repeat: bool,
     window: &mut WindowHandle<'_>,
 ) {
+    // A framework-painted text field owns every key while its editing
+    // session is open (typing, selection, clipboard, undo, IME caret moves).
+    if state.shell.text_editing() {
+        let key = key_event(vk, ctrl, shift, alt, repeat);
+        if state.shell.key(key, window) {
+            let _ = unsafe { drive_shell(state, hwnd, window) };
+            unsafe { sync_shell_state(hwnd, window) };
+            return;
+        }
+    }
     // Progress slider in adjust mode: preserve the legacy Home/End shortcuts
     // and the "vertical arrows do nothing while seeking" rule.
     if state.shell.is_adjusting_progress() {
@@ -6203,7 +5792,6 @@ unsafe fn handle_focus_key(
                 0x25 | 0x27 | 0x24 | 0x23 | 0x0D | 0x20 => true,
                 _ => false,
             },
-            Target::Input(_) => matches!(vk, 0x0D | 0x20),
             _ => false,
         };
     }
@@ -6320,12 +5908,11 @@ unsafe fn legacy_window_proc(
                 EXTENSIONS_TIMER => {
                     let _ = unsafe { KillTimer(Some(hwnd), EXTENSIONS_TIMER) };
                     if let Some(state) = unsafe { state_mut(hwnd) } {
-                        let text = edit_text(state.edit_extensions);
-                        state
-                            .app
-                            .core
+                        let State { app, shell, .. } = state;
+                        let text = shell.edit_text(EditField::Extensions);
+                        app.core
                             .handle(crate::core::app::Command::LibrarySetExtensions(text));
-                        state.app.invalidate_all(hwnd);
+                        app.invalidate_all(hwnd);
                     }
                 }
                 IDLE_TRIM_TIMER => {
@@ -6373,7 +5960,7 @@ unsafe fn legacy_window_proc(
                                     // belongs to the press that created it.
                                     GAMEPAD_KEYBOARD_PENDING.store(false, Ordering::Relaxed);
                                 }
-                                if player_has_foreground(hwnd) && text_input_has_focus() {
+                                if player_has_foreground(hwnd) && state.shell.text_editing() {
                                     // The EDIT owns normal typing, so the rest
                                     // of the controller belongs to the system
                                     // keyboard. A re-opens the keyboard after
@@ -6488,16 +6075,23 @@ unsafe fn legacy_window_proc(
                                                 let State { app, shell, .. } = state;
                                                 shell.reveal_gamepad_focus(app, window);
                                             } else {
-                                                if let Some(target) = state.app.keyboard_focus()
-                                                    && state.app.target_opens_text_input(target)
-                                                {
-                                                    GAMEPAD_KEYBOARD_PENDING
-                                                        .store(true, Ordering::Relaxed);
-                                                }
+                                                let field_focused =
+                                                    state.shell.focus_is_text_field();
                                                 unsafe {
                                                     handle_focus_key(
                                                         state, hwnd, 0x0D, false, false, false,
                                                         false, window,
+                                                    );
+                                                }
+                                                if field_focused && state.shell.text_editing()
+                                                    && !gamepad_keyboard_open()
+                                                    && !show_gamepad_keyboard()
+                                                {
+                                                    state.app.push_toast(
+                                                        hwnd,
+                                                        crate::i18n::tr("无法打开手柄键盘")
+                                                            .to_string(),
+                                                        true,
                                                     );
                                                 }
                                             }
@@ -6568,13 +6162,22 @@ unsafe fn legacy_window_proc(
                         }
                     }
                     if leave_input {
-                        // B in an input: close the system keyboard and hand
-                        // the focus back to the player. `SetFocus` sends
-                        // EN_KILLFOCUS synchronously, so run it after the
-                        // `State` borrow above ended.
+                        // B in an input: close the system keyboard and cancel
+                        // the painted editing session, returning to the ring.
                         GAMEPAD_KEYBOARD_PENDING.store(false, Ordering::Relaxed);
                         hide_gamepad_keyboard();
-                        let _ = unsafe { SetFocus(Some(hwnd)) };
+                        if let Some(state) = unsafe { state_mut(hwnd) } {
+                            let State { app, shell, .. } = state;
+                            let field = shell.focused_edit_field();
+                            let _ = shell.finish_inline_edit(false, window);
+                            if let Some(field) = field {
+                                apply_edit_message(app, shell, hwnd, EditMsg::Key(field, 0x1B));
+                            }
+                            shell.sync(app, hwnd, window);
+                            let focus = shell.focus_id();
+                            window.a11y_focus(focus);
+                        }
+                        unsafe { sync_timer(hwnd) };
                     }
                     if !connected {
                         let _ = unsafe { KillTimer(Some(hwnd), GAMEPAD_TIMER) };
@@ -6611,10 +6214,24 @@ unsafe fn legacy_window_proc(
                 let _ = unsafe { SetFocus(Some(hwnd)) };
                 hide_row_tooltip(hwnd, state);
                 let (x, y) = message_point(lparam, state.app.dpi);
+                let pos = bamboo_native_ui::Point::new(x, y);
+                let outside_edit = state.shell.text_editing() && !state.shell.edit_hit(pos);
+                let commit_msg = if outside_edit {
+                    state.shell.finish_inline_edit(true, window)
+                } else {
+                    None
+                };
                 let handled = {
                     let State { shell, .. } = state;
-                    shell.pointer_down(bamboo_native_ui::Point::new(x, y), window)
+                    shell.pointer_down(pos, window)
                 };
+                if outside_edit && state.shell.focused_edit_field().is_some() {
+                    state.shell.clear_focus(window);
+                }
+                if let Some(message) = commit_msg {
+                    let State { app, shell, .. } = state;
+                    apply_shell_message(app, shell, hwnd, message);
+                }
                 if handled {
                     let _ = unsafe { drive_shell(state, hwnd, window) };
                 }
@@ -6649,28 +6266,8 @@ unsafe fn legacy_window_proc(
                     sync_panel(state, hwnd);
                 }
                 sync_edit_boxes(state, hwnd);
-                sync_inline_edits(state, hwnd);
-                sync_overlays(state, hwnd);
+                    sync_overlays(state, hwnd);
                 sync_system(state, hwnd);
-            }
-            // The focus ring activated an always-visible input box: move the
-            // keyboard focus to the native EDIT after the click handler (and
-            // its `State` borrow) finished.
-            let input_edit = unsafe { state_mut(hwnd) }.and_then(|state| {
-                state
-                    .app
-                    .take_input_focus_request()
-                    .map(|input| match input {
-                        crate::ui::Input::Search => state.edit,
-                        crate::ui::Input::Extensions => state.edit_extensions,
-                        crate::ui::Input::FolderPath => state.edit_folder,
-                        crate::ui::Input::SettingNumber => state.edit_number,
-                    })
-            });
-            if let Some(edit) = input_edit {
-                if !edit.0.is_null() {
-                    let _ = unsafe { SetFocus(Some(edit)) };
-                }
             }
             // Frame-rate changes restart the animation timer immediately.
             unsafe { sync_timer(hwnd) };
@@ -6906,39 +6503,15 @@ unsafe fn legacy_window_proc(
                     sync_shortcuts(state, hwnd);
                     sync_gamepad(state, hwnd);
                     sync_tray(state);
-                    // Font-size value click: show the native number editor.
+                    // Settings value click: open the painted overlay editor.
                     if let Some((index, text)) = state.app.take_number_edit_request() {
                         state.app.begin_number_edit(hwnd, index);
-                        set_edit_text(state.edit_number, &text);
-                        // EM_SETSEL(0, -1): select all so typing replaces the value.
-                        unsafe {
-                            SendMessageW(
-                                state.edit_number,
-                                0x00B1,
-                                Some(WPARAM(0)),
-                                Some(LPARAM(-1)),
-                            );
-                        }
-                        sync_inline_edits(state, hwnd);
-                        let _ = unsafe { SetFocus(Some(state.edit_number)) };
+                        let _ = state.shell.open_number_edit(&state.app, &text, window);
                     }
                     if let Some(index) = state.app.take_text_edit_request() {
                         let text = state.app.setting_value_text(index);
                         state.app.begin_text_edit(hwnd, index);
-                        set_edit_text(state.edit_text_row, &text);
-                        unsafe {
-                            // Place the caret at the start of long values (API
-                            // URLs, JSON, templates) so the editable text is
-                            // visible immediately instead of scrolled to the end.
-                            SendMessageW(
-                                state.edit_text_row,
-                                0x00B1,
-                                Some(WPARAM(0)),
-                                Some(LPARAM(0)),
-                            );
-                        }
-                        sync_inline_edits(state, hwnd);
-                        let _ = unsafe { SetFocus(Some(state.edit_text_row)) };
+                        let _ = state.shell.open_text_edit(&state.app, &text, window);
                     }
                     (
                         state.app.take_color_request(),
@@ -7140,8 +6713,7 @@ unsafe fn legacy_window_proc(
                 } else {
                     state.app.on_move(hwnd, x, y);
                     if state.app.dragging_settings_scroll() {
-                        sync_inline_edits(state, hwnd);
-                    }
+                        }
                     update_tooltip_hover(hwnd, state);
                 }
             }
@@ -7203,7 +6775,6 @@ unsafe fn legacy_window_proc(
                     // the hovered row so its highlight and tooltip match the
                     // row now under the pointer instead of the old one.
                     state.app.on_move(hwnd, x, y);
-                    sync_inline_edits(state, hwnd);
                     update_tooltip_hover(hwnd, state);
                 }
             }
@@ -7289,124 +6860,6 @@ unsafe fn legacy_window_proc(
                 sync_tray(state);
             }
             unsafe { sync_timer(hwnd) };
-            LRESULT(0)
-        }
-        WM_APP_NUMBER_COMMIT => {
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                let text = edit_text(state.edit_number);
-                state.app.commit_number_edit(hwnd, &text);
-                sync_inline_edits(state, hwnd);
-                sync_lyrics(state, hwnd);
-                let _ = unsafe { SetFocus(Some(hwnd)) };
-            }
-            unsafe { sync_timer(hwnd) };
-            LRESULT(0)
-        }
-        WM_APP_NUMBER_CANCEL => {
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                state.app.cancel_number_edit(hwnd);
-                sync_inline_edits(state, hwnd);
-                let _ = unsafe { SetFocus(Some(hwnd)) };
-            }
-            LRESULT(0)
-        }
-        WM_APP_TEXT_COMMIT => {
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                let text = edit_text(state.edit_text_row);
-                state.app.commit_text_edit(hwnd, &text);
-                sync_inline_edits(state, hwnd);
-                let _ = unsafe { SetFocus(Some(hwnd)) };
-            }
-            unsafe { sync_timer(hwnd) };
-            LRESULT(0)
-        }
-        WM_APP_TEXT_CANCEL => {
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                state.app.cancel_text_edit(hwnd);
-                sync_inline_edits(state, hwnd);
-                let _ = unsafe { SetFocus(Some(hwnd)) };
-            }
-            LRESULT(0)
-        }
-        WM_APP_SEARCH_GO => {
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                let text = edit_text(state.edit);
-                let trimmed = text.trim().to_string();
-                if state.app.page == crate::app::Page::Search {
-                    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-                        state
-                            .app
-                            .core
-                            .handle(crate::core::app::Command::OpenUrl(trimmed));
-                    } else {
-                        state
-                            .app
-                            .core
-                            .handle(crate::core::app::Command::OnlineSetQuery(text));
-                        let limit = state.app.online_page_size() as u32;
-                        state.app.core.handle(
-                            crate::core::app::Command::OnlineSearch {
-                                query: trimmed,
-                                offset: 0,
-                                limit,
-                            },
-                        );
-                    }
-                    state.app.reset_list_scroll(hwnd);
-                    state.app.invalidate(hwnd, state.app.layout.header);
-                    state.app
-                        .invalidate(hwnd, state.app.layout.online_queue_all.inflate(2.0, 2.0));
-                } else {
-                    state
-                        .app
-                        .core
-                        .handle(crate::core::app::Command::LibrarySearch(text));
-                    state.app.reset_list_scroll(hwnd);
-                    state
-                        .app
-                        .core
-                        .handle(crate::core::app::Command::LibraryRefresh);
-                }
-                sync_edit_boxes(state, hwnd);
-                unsafe { sync_timer(hwnd) };
-            }
-            LRESULT(0)
-        }
-        WM_APP_INPUT_ESCAPE => {
-            // Escape in an always-visible input closes the system keyboard and
-            // returns to the focus ring.
-            GAMEPAD_KEYBOARD_PENDING.store(false, Ordering::Relaxed);
-            hide_gamepad_keyboard();
-            let _ = unsafe { SetFocus(Some(hwnd)) };
-            LRESULT(0)
-        }
-        WM_APP_FOLDER_GO => {
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                let text = edit_text(state.edit_folder);
-                let text = text.trim().trim_matches('"').to_string();
-                let target = if text.is_empty() {
-                    None
-                } else {
-                    let path = std::path::PathBuf::from(text);
-                    // Pasting a file path browses its folder instead of
-                    // showing a read error for a non-directory.
-                    Some(if path.is_file() {
-                        path.parent().map(|parent| parent.to_path_buf()).unwrap_or(path)
-                    } else {
-                        path
-                    })
-                };
-                state.app.folder_go(hwnd, target);
-                let _ = unsafe { SetFocus(Some(hwnd)) };
-                sync_edit_boxes(state, hwnd);
-            }
-            LRESULT(0)
-        }
-        WM_APP_FOLDER_CANCEL => {
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                let _ = unsafe { SetFocus(Some(hwnd)) };
-                sync_edit_boxes(state, hwnd);
-            }
             LRESULT(0)
         }
         WM_APP_WAKE => {
@@ -7783,85 +7236,6 @@ unsafe fn legacy_window_proc(
                     let _ = unsafe { SetFocus(Some(hwnd)) };
                 }
             }
-            // EN_SETFOCUS / EN_KILLFOCUS drive the input frame highlight.
-            if code == 0x0100 || code == 0x0200 {
-                if let Some(state) = unsafe { state_mut(hwnd) } {
-                    if code == 0x0200 && id as usize == ID_SETTING_NUMBER {
-                        // Clicking elsewhere commits the typed size.
-                        let text = edit_text(state.edit_number);
-                        state.app.commit_number_edit(hwnd, &text);
-                        sync_inline_edits(state, hwnd);
-                    }
-                    if code == 0x0200 && id as usize == ID_SETTING_TEXT {
-                        let text = edit_text(state.edit_text_row);
-                        state.app.commit_text_edit(hwnd, &text);
-                        sync_inline_edits(state, hwnd);
-                    }
-                    let focus = if code == 0x0200 {
-                        None
-                    } else if id as usize == ID_SEARCH {
-                        Some(crate::ui::Input::Search)
-                    } else if id as usize == ID_EXTENSIONS {
-                        Some(crate::ui::Input::Extensions)
-                    } else if id as usize == ID_SETTING_NUMBER {
-                        Some(crate::ui::Input::SettingNumber)
-                    } else if id as usize == ID_SETTING_TEXT {
-                        Some(crate::ui::Input::SettingNumber)
-                    } else if id as usize == ID_FOLDER_PATH {
-                        Some(crate::ui::Input::FolderPath)
-                    } else {
-                        None
-                    };
-                    state.app.set_input_focus(hwnd, focus);
-                    if code == 0x0100 && GAMEPAD_KEYBOARD_PENDING.swap(false, Ordering::Relaxed) {
-                        // The gamepad activated a text input: open the Windows
-                        // touch keyboard, like Settings does for touch fields.
-                        info!("gamepad text input focused: opening touch keyboard");
-                        if !show_gamepad_keyboard() {
-                            state.app.push_toast(
-                                hwnd,
-                                crate::i18n::tr("无法打开手柄键盘").to_string(),
-                                true,
-                            );
-                        }
-                    }
-                }
-            }
-            if code == EN_CHANGE {
-                if let Some(state) = unsafe { state_mut(hwnd) } {
-                    if id as usize == ID_SEARCH {
-                        let text = edit_text(state.edit);
-                        if state.app.page == crate::app::Page::Queue {
-                            state.app.set_queue_filter(hwnd, text);
-                        } else if state.app.page == crate::app::Page::Search {
-                            // Debounced: a request per keystroke would hammer
-                            // the source and discard most answers as stale.
-                            state
-                                .app
-                                .core
-                                .handle(crate::core::app::Command::OnlineSetQuery(text));
-                            state.app.reset_list_scroll(hwnd);
-                            // "打开链接" vs "全部入队" depends on the text.
-                            state.app.invalidate(
-                                hwnd,
-                                state.app.layout.online_queue_all.inflate(2.0, 2.0),
-                            );
-                            let _ = unsafe { SetTimer(Some(hwnd), SEARCH_TIMER, 350, None) };
-                        } else {
-                            state
-                                .app
-                                .core
-                                .handle(crate::core::app::Command::LibrarySearch(text));
-                            // New results start at the top; the old deep scroll
-                            // would otherwise point past the new row set.
-                            state.app.reset_list_scroll(hwnd);
-                            let _ = unsafe { SetTimer(Some(hwnd), SEARCH_TIMER, 220, None) };
-                        }
-                    } else if id as usize == ID_EXTENSIONS {
-                        let _ = unsafe { SetTimer(Some(hwnd), EXTENSIONS_TIMER, 450, None) };
-                    }
-                }
-            }
             LRESULT(0)
         }
         WM_DRAWITEM => {
@@ -7897,23 +7271,6 @@ unsafe fn legacy_window_proc(
                     SetBkMode(hdc, TRANSPARENT);
                 }
                 return LRESULT(state.list_brush.0 as isize);
-            }
-            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
-        }
-        WM_CTLCOLOREDIT => {
-            if let Some(state) = unsafe { state_mut(hwnd) }
-                && (lparam.0 == state.edit.0 as isize
-                    || lparam.0 == state.edit_extensions.0 as isize
-                    || lparam.0 == state.edit_number.0 as isize
-                    || lparam.0 == state.edit_text_row.0 as isize
-                    || lparam.0 == state.edit_folder.0 as isize)
-            {
-                let hdc = HDC(wparam.0 as *mut _);
-                unsafe {
-                    SetTextColor(hdc, crate::paint::edit_text_color(&state.app.palette()));
-                    SetBkMode(hdc, TRANSPARENT);
-                }
-                return LRESULT(state.edit_brush.0 as isize);
             }
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }

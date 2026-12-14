@@ -48,7 +48,8 @@ use std::time::{Duration, Instant};
 use bamboo_native_ui::backend::Renderer;
 use bamboo_native_ui::{
     Color, ColorWindow, Dialog, DialogId, DialogResult, EventLoop, FileDialog, FontChoice,
-    FontDialog, Host, MessageAnswer, MessageButtons, MessageDialog, MessageIcon, PaintCtx, Rgba,
+    FontDialog, Host, Hotkey as UiHotkey, HotkeyModifiers, MessageAnswer, MessageButtons,
+    MessageDialog, MessageIcon, PaintCtx, Rgba,
     WindowBuilder, WindowHandle,
 };
 use crossbeam_channel::Receiver;
@@ -90,9 +91,8 @@ use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, HOT_KEY_MODIFIERS, RegisterHotKey, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
-    TrackMouseEvent, UnregisterHotKey, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN,
-    VK_RWIN, VK_SHIFT,
+    GetFocus, GetKeyState, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL,
+    VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -162,8 +162,7 @@ use crate::player_panel::{
 };
 use crate::paint::Painter;
 
-/// Global hotkey ids. The order matches `ShortcutSlot::ALL`.
-const HOTKEY_BASE: usize = 0x7100;
+/// Number of global shortcut slots; order matches `ShortcutSlot::ALL`.
 const SHORTCUT_COUNT: usize = 11;
 const _: () = assert!(SHORTCUT_COUNT == crate::config::ShortcutSlot::ALL.len());
 
@@ -852,6 +851,7 @@ fn crate_handles_main_message(message: u32) -> bool {
             | WM_DESTROY
             | WM_SYSCOMMAND
             | WM_QUERYENDSESSION
+            | WM_HOTKEY
             | WM_SETFOCUS
             | WM_KILLFOCUS
             | WM_SETCURSOR
@@ -905,6 +905,7 @@ impl Host for MainHost {
             .0;
             flush_window_requests(window);
             flush_dialog_requests(window);
+            flush_hotkey_ops(window);
             return Some(result);
         }
         if crate_handles_main_message(message) {
@@ -920,6 +921,7 @@ impl Host for MainHost {
         let result = unsafe { legacy_window_proc(hwnd, routed, WPARAM(wparam), LPARAM(lparam)) }.0;
         flush_window_requests(window);
         flush_dialog_requests(window);
+        flush_hotkey_ops(window);
         Some(result)
     }
 
@@ -1003,6 +1005,7 @@ impl Host for MainHost {
             Ok(()) => {
                 flush_window_requests(window);
                 flush_dialog_requests(window);
+                flush_hotkey_ops(window);
             }
             Err(err) => {
                 self.outcome.borrow_mut().error = Some(err.to_string());
@@ -1053,6 +1056,21 @@ impl Host for MainHost {
         allowed
     }
 
+    fn hotkey(&mut self, hotkey: UiHotkey, window: &mut WindowHandle<'_>) {
+        let hwnd = HWND(window.hwnd() as *mut _);
+        if let Some(state) = unsafe { state_mut(hwnd) } {
+            let shortcuts = &state.app.core.settings.shortcuts;
+            let slot = crate::config::ShortcutSlot::ALL.iter().position(|slot| {
+                crate::shortcuts::parse(shortcuts.get(*slot))
+                    .map(ui_hotkey)
+                    .is_some_and(|candidate| candidate == hotkey)
+            });
+            if let Some(index) = slot {
+                perform_global_shortcut(state, hwnd, index);
+            }
+        }
+    }
+
     fn dialog_finished(
         &mut self,
         id: DialogId,
@@ -1070,6 +1088,7 @@ impl Host for MainHost {
             unsafe { sync_timer(hwnd) };
         }
         flush_dialog_requests(window);
+        flush_hotkey_ops(window);
     }
 
     fn destroying(&mut self, window: &mut WindowHandle<'_>) {
@@ -2302,6 +2321,110 @@ fn pick_font_dialog(
     });
 }
 
+/// Global hotkey registrations are performed by the crate host from its own
+/// callbacks; legacy sync code queues the desired changes here.
+enum HotkeyOp {
+    Clear,
+    Register { combo: String, hotkey: UiHotkey },
+}
+
+thread_local! {
+    static HOTKEY_OPS: RefCell<Vec<HotkeyOp>> = const { RefCell::new(Vec::new()) };
+}
+
+fn ui_hotkey(hotkey: crate::shortcuts::Hotkey) -> UiHotkey {
+    let modifiers = HotkeyModifiers {
+        ctrl: hotkey.modifiers & crate::shortcuts::MOD_CONTROL != 0,
+        shift: hotkey.modifiers & crate::shortcuts::MOD_SHIFT != 0,
+        alt: hotkey.modifiers & crate::shortcuts::MOD_ALT != 0,
+        win: hotkey.modifiers & crate::shortcuts::MOD_WIN != 0,
+    };
+    UiHotkey::from_vk(modifiers, hotkey.vk as u16)
+}
+
+fn flush_hotkey_ops(window: &mut WindowHandle<'_>) {
+    let hwnd = HWND(window.hwnd() as *mut _);
+    loop {
+        let op = HOTKEY_OPS.with(|ops| ops.borrow_mut().pop());
+        let Some(op) = op else {
+            break;
+        };
+        match op {
+            HotkeyOp::Clear => {
+                for hotkey in window.registered_hotkeys() {
+                    let _ = window.unregister_hotkey(hotkey);
+                }
+            }
+            HotkeyOp::Register { combo, hotkey } => {
+                if !window.register_hotkey(hotkey)
+                    && let Some(state) = unsafe { state_mut(hwnd) }
+                {
+                    state.app.push_toast(
+                        hwnd,
+                        crate::trf!("快捷键 {} 已被其他程序占用", combo),
+                        true,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn perform_global_shortcut(state: &mut State, hwnd: HWND, index: usize) {
+    match index {
+        0 => state.app.toggle_play(hwnd),
+        1 => state.app.next(hwnd),
+        2 => state.app.prev(hwnd),
+        3 => state.app.change_volume(hwnd, 0.05),
+        4 => state.app.change_volume(hwnd, -0.05),
+        5 => {
+            state
+                .app
+                .core
+                .handle(crate::core::app::Command::ToggleDesktopLyrics);
+            state.app.invalidate_all(hwnd);
+        }
+        6 => {
+            if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            } else {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+                restore_window(state, hwnd);
+            }
+        }
+        7 => {
+            if let Some(text) = state.app.current_lyric_text() {
+                copy_to_clipboard(&text);
+            }
+        }
+        8 => {
+            if let Some(text) = state.app.current_title_text() {
+                copy_to_clipboard(&text);
+            }
+        }
+        9 => {
+            if let Some(text) = state.app.current_lyric_text() {
+                spawn_text_fill(text, hwnd);
+            }
+        }
+        10 => {
+            if let Some(text) = state.app.current_title_text() {
+                spawn_text_fill(text, hwnd);
+            }
+        }
+        _ => {}
+    }
+    sync_panel(state, hwnd);
+    sync_lyrics(state, hwnd);
+    sync_overlays(state, hwnd);
+    unsafe { sync_timer(hwnd) };
+}
+
 /// Deferred secondary-window creation. A crate window can only be created
 /// from a callback that holds a `WindowHandle`, so request handlers queue the
 /// builder and the main `Host` flushes it once the legacy handler returns.
@@ -3399,11 +3522,7 @@ fn sync_shortcuts(state: &mut State, hwnd: HWND) {
     // the new binding cannot trigger the old action.
     if state.app.shortcut_capture_active() || state.app.gamepad_capture_active() {
         if state.shortcuts_applied.is_some() {
-            for index in 0..SHORTCUT_COUNT {
-                unsafe {
-                    let _ = UnregisterHotKey(Some(hwnd), (HOTKEY_BASE + index) as i32);
-                }
-            }
+            HOTKEY_OPS.with(|ops| ops.borrow_mut().push(HotkeyOp::Clear));
             state.shortcuts_applied = None;
         }
         return;
@@ -3412,40 +3531,24 @@ fn sync_shortcuts(state: &mut State, hwnd: HWND) {
     if state.shortcuts_applied.as_ref() == Some(&desired) {
         return;
     }
-    for index in 0..SHORTCUT_COUNT {
-        unsafe {
-            let _ = UnregisterHotKey(Some(hwnd), (HOTKEY_BASE + index) as i32);
-        }
-    }
+    HOTKEY_OPS.with(|ops| ops.borrow_mut().push(HotkeyOp::Clear));
     state.shortcuts_applied = Some(desired.clone());
     if !state.persist || !desired.enabled {
         return;
     }
-    for (index, combo) in desired.combos.iter().enumerate() {
+    for combo in desired.combos.iter() {
         // An empty binding is intentional: skip registration entirely.
         if combo.trim().is_empty() {
             continue;
         }
         match crate::shortcuts::parse(combo) {
             Some(hotkey) => {
-                let modifiers =
-                    HOT_KEY_MODIFIERS(hotkey.modifiers | crate::shortcuts::MOD_NOREPEAT);
-                if unsafe {
-                    RegisterHotKey(
-                        Some(hwnd),
-                        (HOTKEY_BASE + index) as i32,
-                        modifiers,
-                        hotkey.vk,
-                    )
-                }
-                .is_err()
-                {
-                    state.app.push_toast(
-                        hwnd,
-                        crate::trf!("快捷键 {} 已被其他程序占用", combo),
-                        true,
-                    );
-                }
+                HOTKEY_OPS.with(|ops| {
+                    ops.borrow_mut().push(HotkeyOp::Register {
+                        combo: combo.clone(),
+                        hotkey: ui_hotkey(hotkey),
+                    })
+                });
             }
             None => state.app.push_toast(
                 hwnd,
@@ -3765,13 +3868,6 @@ fn other_app_fullscreen() -> bool {
         && rect.bottom >= area.bottom - 2
 }
 
-fn sync_shutdown_shortcuts(hwnd: HWND) {
-    for index in 0..SHORTCUT_COUNT {
-        unsafe {
-            let _ = UnregisterHotKey(Some(hwnd), (HOTKEY_BASE + index) as i32);
-        }
-    }
-}
 
 /// Real Windows 11 Mica on the title bar (and a matching tint in the client,
 /// drawn by `paint::draw_gradient`). On older builds the call fails silently
@@ -5688,7 +5784,6 @@ unsafe fn legacy_cleanup(hwnd: HWND) {
     let _ = unsafe { KillTimer(Some(hwnd), TOOLTIP_HIDE_TIMER) };
     let _ = unsafe { KillTimer(Some(hwnd), IDLE_TRIM_TIMER) };
     let _ = unsafe { KillTimer(Some(hwnd), GAMEPAD_TIMER) };
-    sync_shutdown_shortcuts(hwnd);
     if let Some(state) = unsafe { state_mut(hwnd) } {
         // `take_state` cannot read GWLP_USERDATA after the window is
         // destroyed, so AppCore::drop never runs on a normal exit.
@@ -6634,66 +6729,6 @@ unsafe extern "system" fn legacy_window_proc(
                     state.app.on_move(hwnd, x, y);
                     sync_inline_edits(state, hwnd);
                     update_tooltip_hover(hwnd, state);
-                }
-            }
-            LRESULT(0)
-        }
-        WM_HOTKEY => {
-            if let Some(state) = unsafe { state_mut(hwnd) } {
-                let id = wparam.0;
-                if (HOTKEY_BASE..HOTKEY_BASE + SHORTCUT_COUNT).contains(&id) {
-                    match id - HOTKEY_BASE {
-                        0 => state.app.toggle_play(hwnd),
-                        1 => state.app.next(hwnd),
-                        2 => state.app.prev(hwnd),
-                        3 => state.app.change_volume(hwnd, 0.05),
-                        4 => state.app.change_volume(hwnd, -0.05),
-                        5 => {
-                            state
-                                .app
-                                .core
-                                .handle(crate::core::app::Command::ToggleDesktopLyrics);
-                            state.app.invalidate_all(hwnd);
-                        }
-                        6 => {
-                            if unsafe { IsWindowVisible(hwnd) }.as_bool() {
-                                unsafe {
-                                    let _ = ShowWindow(hwnd, SW_HIDE);
-                                }
-                            } else {
-                                unsafe {
-                                    let _ = ShowWindow(hwnd, SW_SHOW);
-                                    let _ = SetForegroundWindow(hwnd);
-                                }
-                                restore_window(state, hwnd);
-                            }
-                        }
-                        7 => {
-                            if let Some(text) = state.app.current_lyric_text() {
-                                copy_to_clipboard(&text);
-                            }
-                        }
-                        8 => {
-                            if let Some(text) = state.app.current_title_text() {
-                                copy_to_clipboard(&text);
-                            }
-                        }
-                        9 => {
-                            if let Some(text) = state.app.current_lyric_text() {
-                                spawn_text_fill(text, hwnd);
-                            }
-                        }
-                        10 => {
-                            if let Some(text) = state.app.current_title_text() {
-                                spawn_text_fill(text, hwnd);
-                            }
-                        }
-                        _ => {}
-                    }
-                    sync_panel(state, hwnd);
-                    sync_lyrics(state, hwnd);
-                    sync_overlays(state, hwnd);
-                    unsafe { sync_timer(hwnd) };
                 }
             }
             LRESULT(0)

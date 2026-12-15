@@ -7040,8 +7040,8 @@ unsafe extern "system" fn window_proc(
                 let scale = state.app.dpi / 96.0;
                 let (x, y) = (client.x as f32 / scale, client.y as f32 / scale);
                 // Track info in the player bar, or the song card on the Now
-                // Playing page. Right-clicking elsewhere keeps the default
-                // behaviour (none).
+                // Playing page. Right-clicking elsewhere falls through to
+                // DefWindowProc, which shows the system menu on the caption.
                 let over_info = state.app.layout.cover.contains(x, y)
                     || state.app.layout.track_text.contains(x, y)
                     || (state.app.page == crate::app::Page::NowPlaying
@@ -7057,8 +7057,12 @@ unsafe extern "system" fn window_proc(
             };
             if let Some(data) = menu_data {
                 show_track_menu(hwnd, data, at);
+                LRESULT(0)
+            } else if keyboard {
+                LRESULT(0)
+            } else {
+                unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
             }
-            LRESULT(0)
         }
         WM_CLOSE => {
             // Closing to the tray must remember the placement too, not only

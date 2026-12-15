@@ -84,7 +84,7 @@ src/
     mini_overlay/           # 原生迷你播放器窗口
     overlay_protocol.rs     # 主线程 ↔ 原生 overlay 协议
 ref/archived/bamboo-egui/   # 0.1.0 egui/eframe 版：只读参考归档，不参与根构建
-docs/                       # WIN32_UI_PLAN.md / NATIVE_UI_EXPERIENCE.md
+docs/agents/                # issue tracker / triage / domain 文档
 scripts/                    # i18n 维护脚本（从归档版移到根目录）
 ```
 
@@ -108,7 +108,7 @@ pub use self::core::{
 ### 1.1 归档目录改名
 
 - `crates/bamboo-egui/` → `ref/archived/bamboo-egui/`（用户要求）。
-- README / AGENTS.md / `docs/WIN32_UI_PLAN.md` / 归档 README 中的路径已同步。
+- README / AGENTS.md / 归档 README 中的路径已同步。
 - 归档版仍然可以单独构建，但不是根 crate 的依赖。
 
 ### 1.2 M0：业务核心迁入 `src/core/`
@@ -259,8 +259,6 @@ cargo run -- --bench 5
 
 
 ### 4.1 UI 规则总表（2026-11-09 当前实现）
-
-> 详细踩坑与实测：[`docs/NATIVE_UI_EXPERIENCE.md`](docs/NATIVE_UI_EXPERIENCE.md)。
 
 **架构 / 控件**
 
@@ -1443,7 +1441,7 @@ ref/archived/bamboo-egui/       0.1.0 egui 版历史交接与实现参考
   这些区域重绘。代价只是叠在透明窗口下的一小块动画脏区被多画一次；页面切换
   的整窗重绘也只在切换时发生，不需要设置开关。若以后出现大面积全屏分层窗口，
   再考虑加“把分层窗口视为遮挡（省电）”的可选项。
-- 相关约定已写入 `AGENTS.md`；`docs/NATIVE_UI_EXPERIENCE.md` §2.14 记录原因。
+- 相关约定已写入 `AGENTS.md`。
 
 ---
 

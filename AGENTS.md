@@ -167,8 +167,6 @@ cargo run -- "F:\music"      # 启动时加载文件或目录（也支持拖放�
 cargo run -- --page library --library "F:\music"  # 打开曲库页并索引目录
 ```
 
-方案与指标见 [`docs/WIN32_UI_PLAN.md`](docs/WIN32_UI_PLAN.md)。
-
 ## Agent skills
 
 ### Issue tracker

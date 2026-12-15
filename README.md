@@ -24,22 +24,6 @@ Windows 原生音乐播放器。主窗口使用 Win32 + GDI 自绘，Direct2D �
 `--sort <title|artist|album|added|duration|plays|played|path>`、`--folder <dir>`、
 `--settings-tab 0..14`、`--theme <dark|light|system>`。
 
-## 子模块
-
-原生 UI 框架在独立仓库
-[`bamboo-rust-native-ui`](https://github.com/wifi-left/bamboo-rust-native-ui)，
-以子模块 `native-ui/` 挂在本仓库下。首次克隆请用：
-
-```powershell
-git clone --recursive https://github.com/wifi-left/bamboo-music-player.git
-```
-
-已有克隆更新后执行 `git submodule update --init --recursive`，否则
-`native-ui/` 为空，引用该框架的构建步骤会失败。
-
-框架以 **Apache-2.0** 许可发布：允许闭源商用，分发时保留其 `LICENSE` 与
-`NOTICE` 即可，与本项目自身的许可不冲突。
-
 ## 功能
 
 ### 播放
@@ -153,8 +137,6 @@ debug 构建、175% DPI、Intel 核显：
 - `src/`：Win32 原生外壳（`main.rs` 消息循环、`app.rs` 界面状态与输入、
   `paint.rs` GDI 绘制、`lyrics_view.rs` / `lyrics_window.rs` 歌词子窗体）。
 - `ref/archived/bamboo-egui/`：0.1.0 egui 版只读归档，不参与构建。
-- 方案与踩坑：[`docs/WIN32_UI_PLAN.md`](docs/WIN32_UI_PLAN.md)、
-  [`docs/NATIVE_UI_EXPERIENCE.md`](docs/NATIVE_UI_EXPERIENCE.md)。
 
 ## 许可
 

@@ -437,19 +437,6 @@ pub fn library_controls(layout: &Layout) -> Rect {
     )
 }
 
-/// Dirty test region for the queue filter frame (it sits below the header,
-/// inside `layout.list`). Must cover the whole filter, not just its top edge:
-/// otherwise a list-only invalidation (row covers, filtering) fills the strip
-/// with the background and the frame is never redrawn.
-pub fn queue_toolbar(layout: &Layout) -> Rect {
-    Rect::new(
-        layout.queue_filter.left - 4.0,
-        layout.queue_filter.top - 4.0,
-        layout.header.right + 4.0,
-        layout.queue_filter.bottom + 4.0,
-    )
-}
-
 pub fn folder_row(settings: &SettingsLayout, index: usize) -> Rect {
     let top = settings.folders.top + index as f32 * FOLDER_ROW_HEIGHT;
     Rect::new(
@@ -1115,20 +1102,6 @@ mod tests {
         assert!(settings.tabs[8].left <= settings.tabs[0].left + 0.5);
         assert!(settings.tabs[14].right < right);
         assert!(settings.tabs[14].right > settings.tabs[8].right);
-    }
-
-    #[test]
-    fn queue_toolbar_covers_the_whole_filter_frame() {
-        let layout = compute_with(1200.0, 800.0, false, false);
-        let toolbar = queue_toolbar(&layout);
-        assert!(toolbar.height() > 0.0, "{toolbar:?}");
-        assert!(toolbar.top <= layout.queue_filter.top);
-        assert!(toolbar.bottom >= layout.queue_filter.bottom);
-        assert!(toolbar.left <= layout.queue_filter.left);
-        assert!(toolbar.right >= layout.queue_filter.right);
-        // It must also overlap the generic list rect, because row-cover
-        // invalidations use `layout.list` and start at the filter's top edge.
-        assert!(toolbar.intersects(layout.list));
     }
 
     #[test]

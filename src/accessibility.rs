@@ -218,9 +218,6 @@ pub(crate) fn target_a11y_info(app: &crate::app::App, target: Target) -> A11yInf
 fn control_name(app: &crate::app::App, target: Target) -> String {
     let snapshot = app.core.snapshot();
     let name = match target {
-        Target::QueueImport => crate::i18n::tr("导入歌单").to_string(),
-        Target::QueueExport => crate::i18n::tr("导出歌单").to_string(),
-        Target::QueueClear => crate::i18n::tr("清空队列").to_string(),
         Target::Sort => crate::i18n::tr("排序方式").to_string(),
         Target::AddFolder => crate::i18n::tr("添加目录").to_string(),
         Target::Rescan => crate::i18n::tr("重新扫描曲库").to_string(),

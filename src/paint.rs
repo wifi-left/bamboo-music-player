@@ -325,10 +325,11 @@ impl Painter {
         match app.page {
             Page::NowPlaying => self.draw_now_playing(hdc, app, dirty, scale, dpi),
             Page::Settings => self.draw_settings(hdc, app, dirty, scale, dpi),
-            // Ticket 09 pages are painted by crate page widgets in `pages.rs`.
-            Page::Search | Page::Discover | Page::Statistics | Page::Smart
+            // Ticket 09 pages and the queue page are painted by crate page
+            // widgets in `pages.rs`.
+            Page::Queue | Page::Search | Page::Discover | Page::Statistics | Page::Smart
             | Page::Duplicates | Page::Downloads => {}
-            Page::Queue | Page::Library | Page::Folders => {
+            Page::Library | Page::Folders => {
                 self.draw_list(hdc, app, dirty, scale, dpi)
             }
         }
@@ -707,14 +708,9 @@ impl Painter {
         // Toolbars below the header rect are painted here; without this second
         // test, a hover invalidation of one button erased it (the background
         // was repainted, the button itself was skipped).
-        let queue_toolbar = layout::queue_toolbar(&layout);
         let toolbar_dirty = (app.page == Page::Folders
             && hits(layout::folder_toolbar(&layout), dirty))
-            || (app.page == Page::Library && hits(layout::library_controls(&layout), dirty))
-            // The queue filter frame lives outside the header rect; without
-            // this, focusing/hovering only the filter repaints the background
-            // but skips the frame, leaving a flat black hole.
-            || (app.page == Page::Queue && hits(queue_toolbar, dirty));
+            || (app.page == Page::Library && hits(layout::library_controls(&layout), dirty));
         if !hits(layout.header, dirty) && !toolbar_dirty {
             return;
         }
@@ -786,43 +782,6 @@ impl Painter {
                 );
             }
         }
-        let queue_controls = Rect::new(
-            layout.queue_import.left - 4.0,
-            layout.queue_import.top - 4.0,
-            layout.header.right + 4.0,
-            layout.queue_import.bottom + 4.0,
-        );
-        if app.page == Page::Queue && hits(queue_controls, dirty) {
-            self.button(
-                hdc,
-                layout.queue_import,
-                "导入歌单",
-                scale,
-                dpi,
-                app.button_state(Target::QueueImport, false),
-            );
-            if app.queue_len() == 0 {
-                self.button_disabled(hdc, layout.queue_export, "导出歌单", scale, dpi);
-                self.button_disabled(hdc, layout.queue_clear, "清空列表", scale, dpi);
-            } else {
-                self.button(
-                    hdc,
-                    layout.queue_export,
-                    "导出歌单",
-                    scale,
-                    dpi,
-                    app.button_state(Target::QueueExport, false),
-                );
-                self.button(
-                    hdc,
-                    layout.queue_clear,
-                    "清空列表",
-                    scale,
-                    dpi,
-                    app.button_state(Target::QueueClear, false),
-                );
-            }
-        }
         if app.page == Page::Folders {
             if hits(layout.folder_back.inflate(2.0, 2.0), dirty) {
                 if app.folder_can_go_back() {
@@ -868,7 +827,7 @@ impl Painter {
     fn draw_list(&mut self, hdc: HDC, app: &App, dirty: &[Rect], scale: f32, dpi: f32) {
         let layout = app.layout;
         let area = app.list_area();
-        let list_box = if matches!(app.page, Page::Queue | Page::Folders) {
+        let list_box = if app.page == Page::Folders {
             Rect::new(
                 area.left,
                 area.top,
@@ -1079,50 +1038,13 @@ impl Painter {
                     scale,
                     dpi,
                 );
-                let artist_left = area.left + area.width() * 0.52;
-                self.text(
-                    hdc,
-                    FontKind::Body,
-                    info.artist,
-                    Rect::new(
-                        artist_left,
-                        row.top + 2.0,
-                        artist_left + area.width() * 0.26,
-                        row.bottom - 2.0,
-                    ),
-                    self.pal.muted,
-                    0,
-                    scale,
-                    dpi,
-                );
-                let duration = format_time(info.duration.unwrap_or(0.0) as f32);
-                self.text(
-                    hdc,
-                    FontKind::Body,
-                    &duration,
-                    Rect::new(
-                        row.right - 78.0,
-                        row.top + 2.0,
-                        row.right - 12.0,
-                        row.bottom - 2.0,
-                    ),
-                    self.pal.muted,
-                    DT_RIGHT.0,
-                    scale,
-                    dpi,
-                );
             }
-        }
-        if let Some(line) = app.queue_drag_indicator()
-            && hits(line.inflate(2.0, 2.0), dirty)
-        {
-            self.fill(hdc, line, self.pal.accent, scale);
         }
         unsafe {
             let _ = RestoreDC(hdc, saved);
         }
 
-        if matches!(app.page, Page::Queue | Page::Folders) {
+        if app.page == Page::Folders {
             let bar = app.scrollbar_rect();
             if hits(bar, dirty) {
                 self.fill(hdc, bar, self.pal.scroll_track, scale);

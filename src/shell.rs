@@ -1493,6 +1493,8 @@ impl ShellUi {
         }
         let target = if app.page == Page::Settings && app.settings_tab != SettingsTab::Library {
             self.proxies.get(&Target::SettingsRow(0)).copied()
+        } else if app.page == Page::Queue && app.row_count() > 0 {
+            Some(crate::pages::ID_QUEUE_LIST)
         } else if app.page_shows_rows() && app.row_count() > 0 {
             let (first, last) = app.visible_rows();
             if first < last {

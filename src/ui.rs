@@ -19,10 +19,6 @@ pub enum Target {
     /// Library toolbar: append the whole result / re-check missing files.
     LibraryQueueAll,
     LibraryCheckMissing,
-    /// Queue page header shortcuts.
-    QueueImport,
-    QueueExport,
-    QueueClear,
     /// Folder page toolbar.
     FolderBack,
     FolderForward,

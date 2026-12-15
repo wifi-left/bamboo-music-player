@@ -238,6 +238,12 @@ unsafe extern "system" fn sort_list_proc(
 pub(crate) const WM_APP_WAKE: u32 = WM_APP + 1;
 /// Deferred confirmation for the statistics page reset button.
 pub(crate) const WM_APP_STATS_RESET: u32 = WM_APP + 25;
+/// Deferred queue toolbar action (the crate button posts this so dialogs open
+/// after the `State` borrow has ended).
+pub(crate) const WM_APP_QUEUE_ACTION: u32 = WM_APP + 26;
+pub(crate) const QUEUE_ACTION_IMPORT: usize = 1;
+pub(crate) const QUEUE_ACTION_EXPORT: usize = 2;
+pub(crate) const QUEUE_ACTION_CLEAR: usize = 3;
 
 struct State {
     app: App,
@@ -5563,27 +5569,110 @@ fn apply_shell_message(app: &mut App, shell: &mut crate::shell::ShellUi, hwnd: H
 }
 
 fn search_commit(app: &mut App, hwnd: HWND, text: &str) {
-    if app.page == Page::Search {
-        let trimmed = text.trim().to_string();
-        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            app.core.handle(crate::core::app::Command::OpenUrl(trimmed));
-        } else {
+    match app.page {
+        Page::Search => {
+            let trimmed = text.trim().to_string();
+            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                app.core
+                    .handle(crate::core::app::Command::OpenUrl(trimmed));
+            } else {
+                app.core
+                    .handle(crate::core::app::Command::OnlineSetQuery(text.to_string()));
+                let limit = app.online_page_size() as u32;
+                app.core.handle(crate::core::app::Command::OnlineSearch {
+                    query: trimmed,
+                    offset: 0,
+                    limit,
+                });
+            }
+            app.reset_list_scroll(hwnd);
+        }
+        Page::Library => {
             app.core
-                .handle(crate::core::app::Command::OnlineSetQuery(text.to_string()));
-            let limit = app.online_page_size() as u32;
-            app.core.handle(crate::core::app::Command::OnlineSearch {
-                query: trimmed,
-                offset: 0,
-                limit,
+                .handle(crate::core::app::Command::LibrarySearch(text.to_string()));
+            app.reset_list_scroll(hwnd);
+            app.core
+                .handle(crate::core::app::Command::LibraryRefresh);
+        }
+        // Queue filtering is live (each change already rebuilt the view);
+        // Enter only commits the painted editor without touching the library.
+        _ => {}
+    }
+}
+
+/// Run a queue toolbar action posted by the crate button widget. Dialogs open
+/// here, outside any `State` borrow, and the modal flow resumes on callbacks.
+fn handle_queue_action(hwnd: HWND, action: usize) {
+    match action {
+        QUEUE_ACTION_IMPORT => pick_playlist(hwnd),
+        QUEUE_ACTION_EXPORT => {
+            let export_data = match unsafe { state_mut(hwnd) } {
+                Some(state) => {
+                    let snapshot = state.app.core.snapshot();
+                    if snapshot.queue.is_empty() {
+                        None
+                    } else {
+                        Some((
+                            snapshot.queue.to_vec(),
+                            state.app.core.settings.playlist.export_utf8_bom,
+                        ))
+                    }
+                }
+                None => None,
+            };
+            let Some((tracks, bom)) = export_data else {
+                return;
+            };
+            let dialog = FileDialog::save()
+                .filter("Bamboo Playlist", "*.mp3list")
+                .initial_name("playlist.mp3list");
+            pick_file_dialog(dialog, move |path| {
+                let Some(mut path) = path else { return };
+                if path.extension().is_none() {
+                    path.set_extension("mp3list");
+                }
+                let result = crate::playlist::mp3list::export(&path, &tracks, bom);
+                if let Some(state) = unsafe { state_mut(hwnd) } {
+                    match result {
+                        Ok(count) => state.app.push_toast(
+                            hwnd,
+                            crate::trf!("歌单已导出：{} 首", count),
+                            false,
+                        ),
+                        Err(err) => state.app.push_toast(
+                            hwnd,
+                            crate::trf!("导出歌单失败：{}", err),
+                            true,
+                        ),
+                    }
+                    unsafe { sync_timer(hwnd) };
+                }
             });
         }
-        app.reset_list_scroll(hwnd);
-    } else {
-        app.core
-            .handle(crate::core::app::Command::LibrarySearch(text.to_string()));
-        app.reset_list_scroll(hwnd);
-        app.core
-            .handle(crate::core::app::Command::LibraryRefresh);
+        QUEUE_ACTION_CLEAR => {
+            confirm_dialog(
+                "Bamboo Music Player",
+                format!("{}?", crate::i18n::tr("清空列表")),
+                MessageIcon::Question,
+                move || {
+                    if let Some(state) = unsafe { state_mut(hwnd) } {
+                        state
+                            .app
+                            .core
+                            .handle(crate::core::app::Command::ClearQueue);
+                        state.app.refresh_queue_view();
+                        state.app.invalidate_after_modal(hwnd);
+                        state
+                            .app
+                            .push_toast(hwnd, crate::i18n::tr("播放队列已清空"), false);
+                        sync_lyrics(state, hwnd);
+                        sync_panel(state, hwnd);
+                        unsafe { sync_timer(hwnd) };
+                    }
+                },
+            );
+        }
+        _ => {}
     }
 }
 
@@ -6259,78 +6348,6 @@ unsafe fn legacy_window_proc(
             if open_editor {
                 open_lyrics_editor(hwnd);
             }
-            let queue_import = unsafe { state_mut(hwnd) }
-                .map(|state| state.app.take_queue_import())
-                .unwrap_or(false);
-            let queue_clear = unsafe { state_mut(hwnd) }
-                .map(|state| state.app.take_queue_clear())
-                .unwrap_or(false);
-            let export_data = unsafe { state_mut(hwnd) }.and_then(|state| {
-                if !state.app.take_queue_export() {
-                    return None;
-                }
-                let snapshot = state.app.core.snapshot();
-                if snapshot.queue.is_empty() {
-                    return None;
-                }
-                Some((
-                    snapshot.queue.to_vec(),
-                    state.app.core.settings.playlist.export_utf8_bom,
-                ))
-            });
-            if queue_import {
-                pick_playlist(hwnd);
-            }
-            if let Some((tracks, bom)) = export_data {
-                let dialog = FileDialog::save()
-                    .filter("Bamboo Playlist", "*.mp3list")
-                    .initial_name("playlist.mp3list");
-                pick_file_dialog(dialog, move |path| {
-                    let Some(mut path) = path else { return };
-                    if path.extension().is_none() {
-                        path.set_extension("mp3list");
-                    }
-                    let result = crate::playlist::mp3list::export(&path, &tracks, bom);
-                    if let Some(state) = unsafe { state_mut(hwnd) } {
-                        match result {
-                            Ok(count) => state.app.push_toast(
-                                hwnd,
-                                crate::trf!("歌单已导出：{} 首", count),
-                                false,
-                            ),
-                            Err(err) => state.app.push_toast(
-                                hwnd,
-                                crate::trf!("导出歌单失败：{}", err),
-                                true,
-                            ),
-                        }
-                        unsafe { sync_timer(hwnd) };
-                    }
-                });
-            }
-            if queue_clear {
-                confirm_dialog(
-                    "Bamboo Music Player",
-                    format!("{}?", crate::i18n::tr("清空列表")),
-                    MessageIcon::Question,
-                    move || {
-                        if let Some(state) = unsafe { state_mut(hwnd) } {
-                            state
-                                .app
-                                .core
-                                .handle(crate::core::app::Command::ClearQueue);
-                            state.app.refresh_queue_view();
-                            state.app.invalidate_after_modal(hwnd);
-                            state
-                                .app
-                                .push_toast(hwnd, crate::i18n::tr("播放队列已清空"), false);
-                            sync_lyrics(state, hwnd);
-                            sync_panel(state, hwnd);
-                            unsafe { sync_timer(hwnd) };
-                        }
-                    },
-                );
-            }
             let pick = unsafe { state_mut(hwnd) }
                 .map(|state| state.app.take_pick_folder())
                 .unwrap_or(false);
@@ -6962,6 +6979,10 @@ unsafe fn legacy_window_proc(
                     }
                 },
             );
+            LRESULT(0)
+        }
+        WM_APP_QUEUE_ACTION => {
+            handle_queue_action(hwnd, wparam.0);
             LRESULT(0)
         }
         WM_APP_PLAYER_ACTION => {

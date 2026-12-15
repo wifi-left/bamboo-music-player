@@ -10,8 +10,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use bamboo_native_ui::widgets::PlaylistView;
 use bamboo_native_ui::{
-    A11yInfo, A11yRole, Color, Cursor, ImageId, Point, Rect, TextAlign, TextOverflow,
+    A11yInfo, A11yRole, Color, Cursor, ImageId, Point, Rect, Row, TextAlign, TextOverflow,
     TextStyleRole, Ui, UiImage, Widget, WidgetId, WidgetInput, WidgetPaint, WidgetProps,
     WidgetState,
 };
@@ -25,6 +26,7 @@ const ID_SEARCH_PAGER: WidgetId = WidgetId::new("page-search-pager");
 const ID_PLACEHOLDER: WidgetId = WidgetId::new("page-placeholder");
 const ID_WALL: WidgetId = WidgetId::new("page-wall");
 const ID_LIST: WidgetId = WidgetId::new("page-list");
+pub(crate) const ID_QUEUE_LIST: WidgetId = WidgetId::new("page-queue-list");
 
 const PAGE_BUTTON_IDS: [WidgetId; PageButtonKind::COUNT] = [
     WidgetId::new("page-btn-search-kind"),
@@ -40,6 +42,9 @@ const PAGE_BUTTON_IDS: [WidgetId; PageButtonKind::COUNT] = [
     WidgetId::new("page-btn-dupe-mode"),
     WidgetId::new("page-btn-downloads-clean"),
     WidgetId::new("page-btn-downloads-clear"),
+    WidgetId::new("page-btn-queue-import"),
+    WidgetId::new("page-btn-queue-export"),
+    WidgetId::new("page-btn-queue-clear"),
 ];
 
 /// A page-level button.
@@ -58,10 +63,13 @@ pub(crate) enum PageButtonKind {
     DuplicateMode,
     DownloadsCleanPart,
     DownloadsClearFinished,
+    QueueImport,
+    QueueExport,
+    QueueClear,
 }
 
 impl PageButtonKind {
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::SearchKind,
         Self::SearchQueueAll,
         Self::SearchRandom,
@@ -75,6 +83,9 @@ impl PageButtonKind {
         Self::DuplicateMode,
         Self::DownloadsCleanPart,
         Self::DownloadsClearFinished,
+        Self::QueueImport,
+        Self::QueueExport,
+        Self::QueueClear,
     ];
     pub(crate) const COUNT: usize = Self::ALL.len();
 
@@ -100,6 +111,9 @@ impl PageButtonKind {
             Self::DuplicateMode => 900,
             Self::DownloadsCleanPart => 900,
             Self::DownloadsClearFinished => 910,
+            Self::QueueImport => 1000,
+            Self::QueueExport => 1005,
+            Self::QueueClear => 1010,
         }
     }
 }
@@ -113,6 +127,8 @@ pub(crate) enum PageMsg {
     WallActivate(usize),
     ScrollRows(f32),
     ScrollToY(f32),
+    QueueActivate(usize),
+    QueueReorder(usize, usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -363,6 +379,27 @@ fn build_stats_view(app: &App) -> StatsView {
         artist_rows,
         track_rows,
     }
+}
+
+fn build_queue_rows(app: &App) -> Vec<Row> {
+    let len = app.row_count();
+    let mut rows = Vec::with_capacity(len);
+    for display in 0..len {
+        let Some(info) = app.row_info(display) else {
+            continue;
+        };
+        let trailing = info
+            .duration
+            .map(crate::core::util::format_time)
+            .unwrap_or_default();
+        rows.push(
+            Row::new(info.title)
+                .subtitle(info.artist)
+                .trailing(trailing)
+                .current(info.current),
+        );
+    }
+    rows
 }
 
 fn build_page_view(app: &App) -> PageView {
@@ -781,6 +818,35 @@ fn build_page_view(app: &App) -> PageView {
                 download: None,
             });
         }
+    }
+
+    // Queue toolbar actions live in the header corner.
+    if app.page == Page::Queue {
+        buttons(
+            &mut view.buttons,
+            PageButtonKind::QueueImport,
+            "导入歌单".to_string(),
+            true,
+            true,
+            false,
+        );
+        let has_tracks = app.queue_len() > 0;
+        buttons(
+            &mut view.buttons,
+            PageButtonKind::QueueExport,
+            "导出歌单".to_string(),
+            true,
+            has_tracks,
+            false,
+        );
+        buttons(
+            &mut view.buttons,
+            PageButtonKind::QueueClear,
+            "清空列表".to_string(),
+            true,
+            has_tracks,
+            false,
+        );
     }
 
     view
@@ -2043,6 +2109,13 @@ pub(crate) struct PageUi {
     rects: HashMap<WidgetId, Rect>,
     visible: HashMap<WidgetId, bool>,
     registered_covers: HashSet<u64>,
+    queue_sig: Option<(u64, usize)>,
+    queue_current: Option<usize>,
+    queue_cover_rev: u64,
+    queue_scroll: f32,
+    queue_active: bool,
+    queue_reorder_enabled: bool,
+    queue_marker: Option<usize>,
 }
 
 fn list_box(app: &App) -> Rect {
@@ -2071,6 +2144,9 @@ fn button_rect(app: &App, kind: PageButtonKind) -> Rect {
         PageButtonKind::SmartKind | PageButtonKind::DuplicateMode => layout.header_sort,
         PageButtonKind::DownloadsCleanPart => layout.download_clean_part,
         PageButtonKind::DownloadsClearFinished => layout.download_clear_finished,
+        PageButtonKind::QueueImport => layout.queue_import,
+        PageButtonKind::QueueExport => layout.queue_export,
+        PageButtonKind::QueueClear => layout.queue_clear,
     }
 }
 
@@ -2115,6 +2191,17 @@ fn fixed_page_layout(app: &App, view: &PageView) -> Vec<(WidgetId, Rect, bool)> 
     ));
     out.push((ID_WALL, boxed, view.wall_active));
     out.push((ID_LIST, list_rect, list_visible));
+    let queue_box = Rect::new(
+        layout.queue_list.left,
+        layout.queue_list.top,
+        if layout.scrollbar.width() > 0.0 {
+            layout.scrollbar.right
+        } else {
+            layout.queue_list.right
+        },
+        layout.queue_list.bottom,
+    );
+    out.push((ID_QUEUE_LIST, queue_box, app.page == Page::Queue));
     for kind in PageButtonKind::ALL {
         let visible = view
             .buttons
@@ -2145,6 +2232,13 @@ impl PageUi {
             rects,
             visible,
             registered_covers: HashSet::new(),
+            queue_sig: None,
+            queue_current: None,
+            queue_cover_rev: 0,
+            queue_scroll: 0.0,
+            queue_active: false,
+            queue_reorder_enabled: true,
+            queue_marker: None,
         }
     }
 
@@ -2183,6 +2277,20 @@ impl PageUi {
                 hint: None,
             },
             WidgetProps::new().visible(visible(ID_LIST)).focusable(false),
+        );
+        ui.add_with(
+            PlaylistView::new("page-queue-list")
+                .activate_on_click(true)
+                .drag_handle_width(46.0)
+                .on_activate(|display| {
+                    crate::shell::ShellMsg::Page(PageMsg::QueueActivate(display))
+                })
+                .on_reorder(|from, to| {
+                    crate::shell::ShellMsg::Page(PageMsg::QueueReorder(from, to))
+                }),
+            WidgetProps::new()
+                .visible(visible(ID_QUEUE_LIST))
+                .focus_order(1040),
         );
         ui.add_with(
             PlaceholderWidget {
@@ -2268,9 +2376,156 @@ impl PageUi {
         self.registered_covers.insert(id);
     }
 
+    fn sync_queue(
+        &mut self,
+        app: &mut App,
+        ui: &mut Ui<crate::shell::ShellMsg>,
+        sink: &mut bamboo_native_ui::WindowHandle<'_>,
+    ) -> HashSet<u64> {
+        let _ = sink;
+        let mut used = HashSet::new();
+        if app.page != Page::Queue {
+            self.queue_active = false;
+            return used;
+        }
+        let list_scroll = |ui: &Ui<crate::shell::ShellMsg>| {
+            ui.with_widget::<PlaylistView<crate::shell::ShellMsg>, _>(ID_QUEUE_LIST, |list| {
+                list.scroll_offset()
+            })
+            .unwrap_or(0.0)
+        };
+        let row_height = app.row_height();
+        ui.edit_widget::<PlaylistView<crate::shell::ShellMsg>>(ID_QUEUE_LIST, |list| {
+            list.set_row_height(row_height)
+        });
+        let widget_scroll = list_scroll(ui);
+        if self.queue_active {
+            let app_external = (app.scroll - self.queue_scroll).abs() > 0.01;
+            let widget_moved = (widget_scroll - self.queue_scroll).abs() > 0.01;
+            if widget_moved && !app_external {
+                app.scroll = widget_scroll;
+                app.request_visible_covers();
+            }
+        }
+        let signature = (app.queue_view_generation(), app.row_count());
+        let rebuild = !self.queue_active || self.queue_sig != Some(signature);
+        if rebuild {
+            let rows = build_queue_rows(app);
+            let current = app.queue_current_display();
+            let entering = !self.queue_active;
+            ui.edit_widget::<PlaylistView<crate::shell::ShellMsg>>(ID_QUEUE_LIST, |list| {
+                list.set_rows(rows);
+                if entering && let Some(index) = current {
+                    list.set_selected(index);
+                }
+                true
+            });
+            self.queue_sig = Some(signature);
+            self.queue_current = current;
+        } else {
+            let current = app.queue_current_display();
+            if current != self.queue_current {
+                let old = self.queue_current;
+                ui.edit_widget::<PlaylistView<crate::shell::ShellMsg>>(ID_QUEUE_LIST, |list| {
+                    let mut changed = false;
+                    if let Some(index) = old
+                        && let Some(row) = list.row_mut(index)
+                        && row.current
+                    {
+                        row.current = false;
+                        changed = true;
+                    }
+                    if let Some(index) = current
+                        && let Some(row) = list.row_mut(index)
+                        && !row.current
+                    {
+                        row.current = true;
+                        changed = true;
+                    }
+                    changed
+                });
+                self.queue_current = current;
+            }
+        }
+        let reorder_enabled = !app.queue_shows_shuffle();
+        if self.queue_reorder_enabled != reorder_enabled || rebuild {
+            ui.edit_widget::<PlaylistView<crate::shell::ShellMsg>>(ID_QUEUE_LIST, |list| {
+                list.set_reorder_enabled(reorder_enabled)
+            });
+            self.queue_reorder_enabled = reorder_enabled;
+        }
+        let marker = app.queue_external_drop_marker();
+        if self.queue_marker != marker || rebuild {
+            ui.edit_widget::<PlaylistView<crate::shell::ShellMsg>>(ID_QUEUE_LIST, |list| {
+                list.set_drop_marker(marker)
+            });
+            self.queue_marker = marker;
+        }
+        // A rebuild resets the widget's scroll; an external App scroll change
+        // (filter reset, page entry, keyboard page scroll) overrides the
+        // widget's internal offset.
+        let widget_scroll = list_scroll(ui);
+        let external = (app.scroll - widget_scroll).abs() > 0.01;
+        if rebuild || external {
+            let target = app.scroll.clamp(0.0, app.max_scroll());
+            ui.edit_widget::<PlaylistView<crate::shell::ShellMsg>>(ID_QUEUE_LIST, |list| {
+                list.scroll_to_offset(target)
+            });
+            let actual = list_scroll(ui);
+            if (actual - app.scroll).abs() > 0.01 {
+                app.scroll = actual;
+            }
+            app.request_visible_covers();
+        }
+        let was_active = self.queue_active;
+        self.queue_scroll = list_scroll(ui);
+        self.queue_active = true;
+        if !was_active {
+            app.request_visible_covers();
+        }
+        // Decorate only the rows currently on screen with decoded covers.
+        let (first, last) = app.visible_rows();
+        let mut updates = Vec::new();
+        for display in first..last {
+            let Some(id) = app.row_cover(display).map(|image| image.id) else {
+                continue;
+            };
+            used.insert(id);
+            let has_cover = ui
+                .with_widget::<PlaylistView<crate::shell::ShellMsg>, _>(ID_QUEUE_LIST, |list| {
+                    list.row(display).and_then(|row| row.cover) == Some(ImageId(id))
+                })
+                .unwrap_or(false);
+            if !has_cover {
+                self.register_cover(ui, app, id, display);
+                updates.push((display, ImageId(id)));
+            }
+        }
+        if !updates.is_empty() {
+            ui.edit_widget::<PlaylistView<crate::shell::ShellMsg>>(ID_QUEUE_LIST, |list| {
+                let mut changed = false;
+                for (display, image) in &updates {
+                    if let Some(row) = list.row_mut(*display)
+                        && row.cover != Some(*image)
+                    {
+                        row.cover = Some(*image);
+                        changed = true;
+                    }
+                }
+                changed
+            });
+        }
+        let cover_rev = app.row_cover_revision();
+        if rebuild || (was_active && self.queue_cover_rev != cover_rev) {
+            app.request_visible_covers();
+        }
+        self.queue_cover_rev = cover_rev;
+        used
+    }
+
     pub(crate) fn sync(
         &mut self,
-        app: &App,
+        app: &mut App,
         ui: &mut Ui<crate::shell::ShellMsg>,
         sink: &mut bamboo_native_ui::WindowHandle<'_>,
         protected_cover: Option<u64>,
@@ -2290,6 +2545,8 @@ impl PageUi {
                 self.register_cover(ui, app, id, card.index);
             }
         }
+        let queue_used = self.sync_queue(app, ui, sink);
+        used.extend(queue_used);
         let stale: Vec<u64> = self
             .registered_covers
             .iter()

@@ -998,6 +998,7 @@ pub struct App {    pub dpi: f32,
     pub queue_filter: String,
     queue_view: Vec<usize>,
     queue_view_rev: u64,
+    queue_view_gen: u64,
     /// Zero-based page of the library list. The page holds exactly the rows
     /// that fit on screen; the library no longer streams additional rows.
     library_page: usize,
@@ -1019,10 +1020,6 @@ pub struct App {    pub dpi: f32,
     folder_press: Option<(usize, f32, f32)>,
     folder_drag: bool,
     folder_drop_over_queue: bool,
-    /// Queue drag-reorder state: pressed row and current drop row.
-    queue_drag_from: Option<usize>,
-    queue_drag_target: Option<usize>,
-    queue_drag_active: bool,
     /// External (OLE) drag preview: file count, insertion row, queue hover.
     external_drag_active: bool,
     external_drag_count: usize,
@@ -1032,10 +1029,6 @@ pub struct App {    pub dpi: f32,
     pick_files_requested: bool,
     /// "选择歌词" in the lyrics panel header.
     pick_lyrics_requested: bool,
-    /// Queue page header shortcuts (the shell opens dialogs / clears).
-    queue_import_requested: bool,
-    queue_export_requested: bool,
-    queue_clear_requested: bool,
     /// Statistics page "重置统计" requested; the shell confirms it.
     /// Settings import/export/reset; the shell opens the file dialog.
     settings_action: Option<SettingsAction>,
@@ -1169,6 +1162,7 @@ impl App {
             sidebar_scroll: 0.0,
             online_wall: false,
             queue_filter: String::new(),
+            queue_view_gen: 0,
             queue_view: Vec::new(),
             queue_view_rev: u64::MAX,
             library_page: 0,
@@ -1178,9 +1172,6 @@ impl App {
             folder_press: None,
             folder_drag: false,
             folder_drop_over_queue: false,
-            queue_drag_from: None,
-            queue_drag_target: None,
-            queue_drag_active: false,
             external_drag_active: false,
             external_drag_count: 0,
             external_drag_index: None,
@@ -1191,9 +1182,6 @@ impl App {
             lyrics_panel_image_pick_requested: false,
             pick_files_requested: false,
             pick_lyrics_requested: false,
-            queue_import_requested: false,
-            queue_export_requested: false,
-            queue_clear_requested: false,
             settings_action: None,
             lyrics_window_requested: false,
             lyrics_window_open: false,
@@ -1609,6 +1597,22 @@ impl App {
                 .collect()
         };
         self.queue_view_rev = snapshot.queue_rev;
+        self.queue_view_gen = self.queue_view_gen.wrapping_add(1);
+    }
+
+    pub(crate) fn queue_view_generation(&self) -> u64 {
+        self.queue_view_gen
+    }
+
+    /// Display row of the playing track in the current (possibly filtered)
+    /// queue view.
+    pub(crate) fn queue_current_display(&self) -> Option<usize> {
+        let current = self.core.snapshot().current_index?;
+        self.queue_view.iter().position(|index| *index == current)
+    }
+
+    pub(crate) fn row_cover_revision(&self) -> u64 {
+        self.core.snapshot().row_cover_rev
     }
 
     /// True when the queue page is showing the shuffled playback order, where
@@ -1831,7 +1835,12 @@ impl App {
         }
         if !matches!(
             self.page,
-            Page::Search | Page::Discover | Page::Smart | Page::Duplicates | Page::Downloads
+            Page::Queue
+                | Page::Search
+                | Page::Discover
+                | Page::Smart
+                | Page::Duplicates
+                | Page::Downloads
         ) {
             return None;
         }
@@ -4931,33 +4940,14 @@ impl App {
         self.settings_folders_scroll = self.settings_folders_scroll.min(max);
     }
 
-    pub fn queue_drag_indicator(&self) -> Option<Rect> {
-        if self.page != Page::Queue {
-            return None;
+    /// Insertion slot for an external drag over the queue list, fed to the
+    /// crate `PlaylistView::set_drop_marker`.
+    pub(crate) fn queue_external_drop_marker(&self) -> Option<usize> {
+        if self.page == Page::Queue && self.external_drag_active {
+            self.external_drag_index
+        } else {
+            None
         }
-        if self.queue_drag_active {
-            let target = self.queue_drag_target?;
-            let row = self.row_rect(target);
-            return Some(Rect::new(
-                row.left + 4.0,
-                row.top - 1.0,
-                row.right - 4.0,
-                row.top + 1.5,
-            ));
-        }
-        if let Some(index) = self.external_drag_index {
-            let count = self.row_count();
-            let y = if count == 0 {
-                self.list_area().top
-            } else if index < count {
-                self.row_rect(index).top
-            } else {
-                self.row_rect(count - 1).bottom
-            };
-            let area = self.list_area();
-            return Some(Rect::new(area.left + 4.0, y - 1.0, area.right - 4.0, y + 1.5));
-        }
-        None
     }
 
     /// Begin an OLE/external drag over the window. The queue preview is only
@@ -6164,9 +6154,7 @@ impl App {
         if self.is_migrated_simple_page() {
             return None;
         }
-        if matches!(self.page, Page::Queue | Page::Folders)
-            && self.scrollbar_rect().contains(x, y)
-        {
+        if self.page == Page::Folders && self.scrollbar_rect().contains(x, y) {
             return Some(Target::Scrollbar);
         }
 
@@ -6229,18 +6217,6 @@ impl App {
                 && self.layout.library_check_missing.inflate(2.0, 2.0).contains(x, y)
             {
                 return Some(Target::LibraryCheckMissing);
-            }
-        }
-
-        if self.page == Page::Queue {
-            if self.layout.queue_import.inflate(2.0, 2.0).contains(x, y) {
-                return Some(Target::QueueImport);
-            }
-            if self.queue_len() > 0 && self.layout.queue_export.inflate(2.0, 2.0).contains(x, y) {
-                return Some(Target::QueueExport);
-            }
-            if self.queue_len() > 0 && self.layout.queue_clear.inflate(2.0, 2.0).contains(x, y) {
-                return Some(Target::QueueClear);
             }
         }
 
@@ -6398,7 +6374,7 @@ impl App {
             }
         }
 
-        if matches!(self.page, Page::Queue | Page::Library | Page::Folders)
+        if matches!(self.page, Page::Library | Page::Folders)
             && self.list_area().contains(x, y)
         {
             let row = self.row_at(y);
@@ -6418,9 +6394,6 @@ impl App {
             Target::Rescan => self.layout.rescan.inflate(2.0, 2.0),
             Target::LibraryQueueAll => self.layout.library_queue_all.inflate(2.0, 2.0),
             Target::LibraryCheckMissing => self.layout.library_check_missing.inflate(2.0, 2.0),
-            Target::QueueImport => self.layout.queue_import.inflate(2.0, 2.0),
-            Target::QueueExport => self.layout.queue_export.inflate(2.0, 2.0),
-            Target::QueueClear => self.layout.queue_clear.inflate(2.0, 2.0),
             Target::FolderBack => self.layout.folder_back.inflate(2.0, 2.0),
             Target::FolderForward => self.layout.folder_forward.inflate(2.0, 2.0),
             Target::FolderUp => self.layout.folder_up.inflate(2.0, 2.0),
@@ -6554,30 +6527,6 @@ impl App {
             }
             return;
         }
-        if self.page == Page::Queue
-            && let Some(from) = self.queue_drag_from
-        {
-            let old = self.queue_drag_target;
-            let area = self.list_area();
-            let target = if area.contains(x, y) || (y >= area.top && y <= area.bottom) {
-                let row = self.row_at(y).min(self.row_count().saturating_sub(1));
-                Some(row)
-            } else {
-                old
-            };
-            if target != old {
-                if let Some(index) = old {
-                    self.invalidate(hwnd, self.row_rect(index).inflate(2.0, 2.0));
-                }
-                if let Some(index) = target {
-                    self.invalidate(hwnd, self.row_rect(index).inflate(2.0, 2.0));
-                }
-            }
-            self.queue_drag_target = target;
-            self.queue_drag_active = target.is_some_and(|target| target != from)
-                || self.queue_drag_active;
-            return;
-        }
         if self.dragging_scrollbar {
             self.scroll_to_y(hwnd, y);
             return;
@@ -6630,7 +6579,8 @@ impl App {
     pub(crate) fn is_migrated_simple_page(&self) -> bool {
         matches!(
             self.page,
-            Page::Search
+            Page::Queue
+                | Page::Search
                 | Page::Discover
                 | Page::Statistics
                 | Page::Smart
@@ -6739,6 +6689,24 @@ impl App {
                     self.core.handle(Command::ClearFinishedDownloads);
                     self.scroll = self.scroll.clamp(0.0, self.max_scroll());
                     self.ui.set_hover(None);
+                }
+                PageButtonKind::QueueImport | PageButtonKind::QueueExport
+                | PageButtonKind::QueueClear => {
+                    let action = match kind {
+                        PageButtonKind::QueueImport => crate::QUEUE_ACTION_IMPORT,
+                        PageButtonKind::QueueExport => crate::QUEUE_ACTION_EXPORT,
+                        _ => crate::QUEUE_ACTION_CLEAR,
+                    };
+                    if kind == PageButtonKind::QueueImport || self.queue_len() > 0 {
+                        let _ = unsafe {
+                            windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                                Some(hwnd),
+                                crate::WM_APP_QUEUE_ACTION,
+                                windows::Win32::Foundation::WPARAM(action),
+                                windows::Win32::Foundation::LPARAM(0),
+                            )
+                        };
+                    }
                 }
             },
             PageMsg::ActivateRow(index) => match self.page {
@@ -6852,6 +6820,27 @@ impl App {
             }
             PageMsg::ScrollToY(y) => {
                 self.scroll_to_y(hwnd, y);
+            }
+            PageMsg::QueueActivate(display) => {
+                if self.page == Page::Queue
+                    && let Some(index) = self.queue_index(display)
+                {
+                    let old = self.core.snapshot().current_index;
+                    self.core.handle(Command::PlayIndex(index));
+                    let new = self.core.snapshot().current_index;
+                    self.invalidate_track_change(hwnd, old, new);
+                }
+            }
+            PageMsg::QueueReorder(from_display, to_display) => {
+                if self.page == Page::Queue
+                    && let (Some(from), Some(to)) = (
+                        self.queue_index(from_display),
+                        self.queue_index(to_display),
+                    )
+                {
+                    self.core.handle(Command::QueueMove { from, to });
+                    self.refresh_queue_view();
+                }
             }
         }
         true
@@ -7115,30 +7104,13 @@ impl App {
             }
         }
 
-        if self.page == Page::Queue {
-            if self.layout.queue_import.inflate(2.0, 2.0).contains(x, y) {
-                self.queue_import_requested = true;
-                return;
-            }
-            if self.queue_len() > 0 && self.layout.queue_export.inflate(2.0, 2.0).contains(x, y) {
-                self.queue_export_requested = true;
-                return;
-            }
-            if self.queue_len() > 0 && self.layout.queue_clear.inflate(2.0, 2.0).contains(x, y) {
-                self.queue_clear_requested = true;
-                return;
-            }
-        }
-
         // Playback settings flyout: a click outside closes it. The settings
         // button itself is a shell widget and toggles the flyout there.
         let over_settings = self.layout.player_settings.inflate(2.0, 2.0).contains(x, y);
         if self.player_panel_open && !over_settings {
             self.set_player_panel(hwnd, false);
         }
-        if matches!(self.page, Page::Queue | Page::Folders)
-            && self.scrollbar_rect().contains(x, y)
-        {
+        if self.page == Page::Folders && self.scrollbar_rect().contains(x, y) {
             self.dragging_scrollbar = true;
             unsafe {
                 SetCapture(hwnd);
@@ -7205,7 +7177,7 @@ impl App {
             }
         }
 
-        if matches!(self.page, Page::Queue | Page::Library | Page::Folders)
+        if matches!(self.page, Page::Library | Page::Folders)
             && self.list_area().contains(x, y)
         {
             let row = self.row_at(y);
@@ -7247,33 +7219,8 @@ impl App {
                     self.invalidate(hwnd, self.layout.folder_scrollbar);
                     return;
                 }
-                if self.page == Page::Queue && !self.queue_shows_shuffle() {
-                    // The thumbnail is the drag handle: dragging reorders the
-                    // queue without starting playback on every press.
-                    let row_rect = self.row_rect(row);
-                    let handle = Rect::new(
-                        row_rect.left + 2.0,
-                        row_rect.top,
-                        row_rect.left + 46.0,
-                        row_rect.bottom,
-                    );
-                    if handle.contains(x, y) {
-                        self.queue_drag_from = Some(row);
-                        self.queue_drag_target = Some(row);
-                        self.queue_drag_active = false;
-                        unsafe { SetCapture(hwnd) };
-                        return;
-                    }
-                }
-                let command = match self.page {
-                    Page::Library => Command::LibraryPlay(row),
-                    _ => match self.queue_index(row) {
-                        Some(index) => Command::PlayIndex(index),
-                        None => return,
-                    },
-                };
                 let old = self.core.snapshot().current_index;
-                self.core.handle(command);
+                self.core.handle(Command::LibraryPlay(row));
                 let new = self.core.snapshot().current_index;
                 self.invalidate_track_change(hwnd, old, new);
             }
@@ -7313,33 +7260,6 @@ impl App {
                 self.invalidate(hwnd, self.layout.folder_list);
                 self.invalidate(hwnd, self.layout.folder_scrollbar);
             }
-        }
-        if let Some(from_display) = self.queue_drag_from.take() {
-            let target = self.queue_drag_target.take();
-            let active = self.queue_drag_active;
-            self.queue_drag_active = false;
-            unsafe {
-                let _ = ReleaseCapture();
-            }
-            if active
-                && let Some(target_display) = target
-                && target_display != from_display
-                && let (Some(from), Some(to)) =
-                    (self.queue_index(from_display), self.queue_index(target_display))
-            {
-                self.core.handle(Command::QueueMove { from, to });
-                self.refresh_queue_view();
-            } else if !active && target == Some(from_display) {
-                // A click without movement keeps the old thumbnail behaviour.
-                if let Some(index) = self.queue_index(from_display) {
-                    let old = self.core.snapshot().current_index;
-                    self.core.handle(Command::PlayIndex(index));
-                    let new = self.core.snapshot().current_index;
-                    self.invalidate_track_change(hwnd, old, new);
-                }
-            }
-            self.invalidate(hwnd, self.layout.list);
-            self.invalidate(hwnd, self.layout.scrollbar);
         }
         let was_dragging = self.dragging_scrollbar || self.dragging_settings_scrollbar;
         self.dragging_scrollbar = false;
@@ -7987,19 +7907,6 @@ impl App {
         std::mem::take(&mut self.lyrics_editor_requested)
     }
 
-    /// Queue page header shortcuts.
-    pub fn take_queue_import(&mut self) -> bool {
-        std::mem::take(&mut self.queue_import_requested)
-    }
-
-    pub fn take_queue_export(&mut self) -> bool {
-        std::mem::take(&mut self.queue_export_requested)
-    }
-
-    pub fn take_queue_clear(&mut self) -> bool {
-        std::mem::take(&mut self.queue_clear_requested)
-    }
-
     pub fn take_settings_action(&mut self) -> Option<SettingsAction> {
         self.settings_action.take()
     }
@@ -8096,9 +8003,7 @@ impl App {
                 Target::LyricsEdit,
                 Target::LyricsReload,
             ]),
-            Page::Queue => {
-                page.extend([Target::QueueImport, Target::QueueExport, Target::QueueClear])
-            }
+            Page::Queue => {}
             Page::Library => page.extend([
                 Target::Sort,
                 Target::AddFolder,
@@ -8366,8 +8271,7 @@ impl App {
     pub(crate) fn page_shows_rows(&self) -> bool {
         matches!(
             self.page,
-            Page::Queue
-                | Page::Library
+            Page::Library
                 | Page::Folders
                 | Page::Search
                 | Page::Discover

@@ -518,6 +518,34 @@ pub fn compute(width: f32, height: f32) -> Layout {
 
 /// `big_lyrics` hides the song card and lets the lyrics panel fill the page.
 /// `visualizer` reserves a strip between the card and the lyrics panel.
+/// Re-pack the sidebar rows after user-hidden entries are removed. Hidden
+/// pages keep a zero rect so paint, hit-testing and focus can all skip them
+/// without renumbering `Page::ALL`.
+pub fn apply_sidebar_visibility(layout: &mut Layout, hidden: &[bool; NAV_ITEMS]) {
+    let nav_top = 76.0;
+    let footer_top = (layout.sidebar.bottom - 42.0).max(nav_top + 1.0);
+    let nav_viewport = Rect::new(6.0, nav_top, SIDEBAR_WIDTH - 6.0, footer_top);
+    let step = 38.0;
+    let item_height = 34.0;
+    let mut visible = 0usize;
+    for (index, hidden_flag) in hidden.iter().enumerate() {
+        if *hidden_flag {
+            layout.nav[index] = Rect::default();
+        } else {
+            let top = nav_top + visible as f32 * step;
+            layout.nav[index] = Rect::new(12.0, top, SIDEBAR_WIDTH - 12.0, top + item_height);
+            visible += 1;
+        }
+    }
+    layout.nav_viewport = nav_viewport;
+    layout.nav_content_height = visible as f32 * step;
+    layout.nav_scrollbar = if layout.nav_content_height > nav_viewport.height() + 0.5 {
+        Rect::new(SIDEBAR_WIDTH - 8.0, nav_top, SIDEBAR_WIDTH - 4.0, footer_top)
+    } else {
+        Rect::default()
+    };
+}
+
 pub fn compute_with(width: f32, height: f32, big_lyrics: bool, visualizer_visible: bool) -> Layout {
     let width = width.max(640.0);
     let height = height.max(420.0);

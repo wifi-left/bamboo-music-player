@@ -105,7 +105,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW,
     GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
     GetWindowTextW,
-    HWND_TOPMOST, HMENU, IDC_ARROW, IDYES, IsIconic, IsWindowVisible, IsZoomed, KillTimer,
+    HWND_NOTOPMOST, HWND_TOPMOST, HMENU, IDC_ARROW, IDYES, IsIconic, IsWindowVisible, IsZoomed,
+    KillTimer,
     LoadCursorW,
     LoadIconW, MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO, MF_GRAYED,
     MF_SEPARATOR, MF_STRING, MINMAXINFO,
@@ -420,6 +421,10 @@ struct State {
     last_notify_key: Option<String>,
     last_jump_key: Option<String>,
     jump_list_on: bool,
+    /// True while SetThreadExecutionState holds ES_SYSTEM_REQUIRED.
+    keep_awake: bool,
+    /// Last applied main-window topmost preference.
+    applied_topmost: Option<bool>,
     applied_capture: Option<bool>,
     applied_autostart: Option<bool>,
     applied_associations: Option<bool>,
@@ -1287,6 +1292,8 @@ fn run() -> windows::core::Result<u8> {
             last_notify_key: initial_key,
             last_jump_key: Some(String::new()),
             jump_list_on: true,
+            keep_awake: false,
+            applied_topmost: None,
             applied_capture: None,
             applied_autostart: None,
             applied_associations: None,
@@ -1815,6 +1822,77 @@ fn restore_window(state: &mut State, hwnd: HWND) {
     sync_edit_boxes(state, hwnd);
     sync_inline_edits(state, hwnd);
     unsafe { sync_timer(hwnd) };
+}
+
+/// Hide the main window to the tray, honoring the "pause when hidden" option.
+/// Returns true when playback was paused so callers can refresh overlays.
+fn hide_to_tray(state: &mut State, hwnd: HWND) -> bool {
+    let paused = state.app.core.settings.window.pause_when_hidden && state.app.is_playing();
+    if paused {
+        state.app.pause(hwnd);
+    }
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    if paused {
+        sync_panel(state, hwnd);
+        sync_lyrics(state, hwnd);
+        sync_overlays(state, hwnd);
+    }
+    paused
+}
+
+/// Shared close-button path: hide to tray, exit, or ask. Used by WM_CLOSE
+/// and by the optional Esc-as-close behavior.
+fn request_close(hwnd: HWND) {
+    remember_main_window(hwnd);
+    let (quit, behavior) = unsafe { state_mut(hwnd) }
+        .map(|state| {
+            let quit = state
+                .tray
+                .as_ref()
+                .map(|tray| tray.take_quit_request())
+                .unwrap_or(false);
+            (quit, state.app.core.settings.window.close_behavior)
+        })
+        .unwrap_or((false, crate::config::CloseBehavior::Tray));
+    if quit {
+        let _ = unsafe { DestroyWindow(hwnd) };
+        return;
+    }
+    match behavior {
+        crate::config::CloseBehavior::Exit => {
+            let _ = unsafe { DestroyWindow(hwnd) };
+        }
+        crate::config::CloseBehavior::Tray => {
+            if let Some(state) = unsafe { state_mut(hwnd) } {
+                hide_to_tray(state, hwnd);
+            }
+            unsafe { sync_timer(hwnd) };
+        }
+        crate::config::CloseBehavior::Ask => {
+            let message: Vec<u16> = "退出 Bamboo Music Player？\r\n选择“否”将最小化到托盘。"
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let answer = unsafe {
+                MessageBoxW(
+                    Some(hwnd),
+                    PCWSTR(message.as_ptr()),
+                    w!("Bamboo Music Player"),
+                    MB_YESNO | MB_ICONQUESTION,
+                )
+            };
+            if answer == IDYES {
+                let _ = unsafe { DestroyWindow(hwnd) };
+            } else {
+                if let Some(state) = unsafe { state_mut(hwnd) } {
+                    hide_to_tray(state, hwnd);
+                }
+                unsafe { sync_timer(hwnd) };
+            }
+        }
+    }
 }
 
 fn sync_inline_edits(state: &mut State, hwnd: HWND) {
@@ -3002,7 +3080,31 @@ fn sync_overlays(state: &mut State, hwnd: HWND) {
 /// Windows shell integration: media controls, track-change toasts, jump list,
 /// capture protection and registry mirrors. All of it is best-effort and
 /// skippable through feature toggles.
+fn apply_always_on_top(state: &mut State, hwnd: HWND) {
+    if !state.persist {
+        return;
+    }
+    let want = state.app.core.settings.window.always_on_top;
+    if state.applied_topmost == Some(want) {
+        return;
+    }
+    state.applied_topmost = Some(want);
+    let after = if want { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
 fn sync_system(state: &mut State, hwnd: HWND) {
+    apply_always_on_top(state, hwnd);
     sync_shortcuts(state, hwnd);
     sync_gamepad(state, hwnd);
     sync_backdrop(state, hwnd);
@@ -3130,9 +3232,7 @@ fn perform_gamepad_slot(state: &mut State, hwnd: HWND, slot: GamepadSlot) {
         }
         GamepadSlot::ShowHide => {
             if unsafe { IsWindowVisible(hwnd) }.as_bool() {
-                unsafe {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
-                }
+                hide_to_tray(state, hwnd);
             } else {
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_SHOW);
@@ -3613,6 +3713,14 @@ unsafe fn sync_timer(hwnd: HWND) {
     let Some(state) = (unsafe { state_mut(hwnd) }) else {
         return;
     };
+    let want_awake = state.persist
+        && state.app.is_playing()
+        && state.app.core.settings.playback.prevent_sleep;
+    if state.keep_awake != want_awake {
+        state.keep_awake = want_awake;
+        crate::core::platform::power::set_keep_awake(want_awake);
+    }
+    apply_always_on_top(state, hwnd);
     let standalone = state
         .lyrics_window
         .as_ref()
@@ -6367,9 +6475,7 @@ unsafe extern "system" fn window_proc(
                         }
                         6 => {
                             if unsafe { IsWindowVisible(hwnd) }.as_bool() {
-                                unsafe {
-                                    let _ = ShowWindow(hwnd, SW_HIDE);
-                                }
+                                hide_to_tray(state, hwnd);
                             } else {
                                 unsafe {
                                     let _ = ShowWindow(hwnd, SW_SHOW);
@@ -6423,6 +6529,7 @@ unsafe extern "system" fn window_proc(
             let mut open_editor = false;
             let mut focus_changed = false;
             let mut focus_after = None;
+            let mut close_window = false;
             if let Some(state) = unsafe { state_mut(hwnd) } {
                 state.last_input = Instant::now();
                 let key = wparam.0 as u16;
@@ -6459,12 +6566,18 @@ unsafe extern "system" fn window_proc(
                     let adjusting_before = state.app.adjusting_active();
                     let ctrl = unsafe { GetKeyState(0x11) } < 0; // VK_CONTROL
                     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                    let esc_close = key == VK_ESCAPE.0
+                        && state.app.core.settings.window.esc_acts_as_close
+                        && state.app.esc_can_close();
                     if key == 0x1B && state.app.sort_menu_open {
                         // ESC closes the native sort LISTBOX before anything else.
                         state.app.set_sort_menu_open(hwnd, false);
                         sync_edit_boxes(state, hwnd);
                     } else {
                         state.app.on_key(hwnd, key, ctrl, shift);
+                        if esc_close {
+                            close_window = true;
+                        }
                     }
                     open_files = state.app.take_pick_files();
                     open_editor = state.app.take_lyrics_editor();
@@ -6474,6 +6587,10 @@ unsafe extern "system" fn window_proc(
                     sync_lyrics(state, hwnd);
                     sync_panel(state, hwnd);
                 }
+            }
+            if close_window {
+                request_close(hwnd);
+                return LRESULT(0);
             }
             // Announce a Tab/arrow focus change after the `State` borrow ends;
             // the UIA tree builder also borrows the window state.
@@ -6683,20 +6800,20 @@ unsafe extern "system" fn window_proc(
                             }
                             restore_window(state, hwnd);
                         }
-                        TrayAction::HideWindow => unsafe {
-                            let _ = ShowWindow(hwnd, SW_HIDE);
-                        },
-                        TrayAction::ToggleWindow => unsafe {
-                            if IsWindowVisible(hwnd).as_bool() {
-                                let _ = ShowWindow(hwnd, SW_HIDE);
+                        TrayAction::HideWindow => {
+                            hide_to_tray(state, hwnd);
+                        }
+                        TrayAction::ToggleWindow => {
+                            if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                                hide_to_tray(state, hwnd);
                             } else {
-                                let _ = ShowWindow(hwnd, SW_SHOW);
-                                let _ = SetForegroundWindow(hwnd);
-                            }
-                            if IsWindowVisible(hwnd).as_bool() {
+                                unsafe {
+                                    let _ = ShowWindow(hwnd, SW_SHOW);
+                                    let _ = SetForegroundWindow(hwnd);
+                                }
                                 restore_window(state, hwnd);
                             }
-                        },
+                        }
                         TrayAction::PlayPause => {
                             state.app.toggle_play(hwnd);
                             repaint = true;
@@ -7065,50 +7182,7 @@ unsafe extern "system" fn window_proc(
             }
         }
         WM_CLOSE => {
-            // Closing to the tray must remember the placement too, not only
-            // the tray Quit path.
-            remember_main_window(hwnd);
-            let (quit, behavior) = unsafe { state_mut(hwnd) }
-                .map(|state| {
-                    let quit = state
-                        .tray
-                        .as_ref()
-                        .map(|tray| tray.take_quit_request())
-                        .unwrap_or(false);
-                    (quit, state.app.core.settings.window.close_behavior)
-                })
-                .unwrap_or((false, crate::config::CloseBehavior::Tray));
-            if quit {
-                let _ = unsafe { DestroyWindow(hwnd) };
-                return LRESULT(0);
-            }
-            match behavior {
-                crate::config::CloseBehavior::Exit => {
-                    let _ = unsafe { DestroyWindow(hwnd) };
-                }
-                crate::config::CloseBehavior::Tray => {
-                    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-                }
-                crate::config::CloseBehavior::Ask => {
-                    let message: Vec<u16> = "退出 Bamboo Music Player？\r\n选择“否”将最小化到托盘。"
-                        .encode_utf16()
-                        .chain([0])
-                        .collect();
-                    let answer = unsafe {
-                        MessageBoxW(
-                            Some(hwnd),
-                            PCWSTR(message.as_ptr()),
-                            w!("Bamboo Music Player"),
-                            MB_YESNO | MB_ICONQUESTION,
-                        )
-                    };
-                    if answer == IDYES {
-                        let _ = unsafe { DestroyWindow(hwnd) };
-                    } else {
-                        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-                    }
-                }
-            }
+            request_close(hwnd);
             LRESULT(0)
         }
         WM_SYSCOMMAND => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
@@ -7322,6 +7396,10 @@ unsafe extern "system" fn window_proc(
                 // `take_state` cannot read GWLP_USERDATA after the window is
                 // destroyed, so AppCore::drop never runs on a normal exit.
                 // Persist session/settings here while the window still exists.
+                if state.keep_awake {
+                    state.keep_awake = false;
+                    crate::core::platform::power::set_keep_awake(false);
+                }
                 state.app.core.save_now();
                 state.lyrics_editor = None;
                 state.lyrics_window = None;

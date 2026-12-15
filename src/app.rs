@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::core::app::{AppCore, Command};
 use crate::core::config::{
     CloseBehavior, DedupeMode, EqPreset, GamepadSlot, ListDensity, LyricsAlign,
-    LyricsPanelBackground, Paths, ReplayGainMode, ShortcutSlot, ThemeMode,
+    LyricsPanelBackground, Paths, ReplayGainMode, ShortcutSlot, SidebarItem, ThemeMode,
 };
 use crate::core::library::LibrarySort;
 use crate::core::model::{Page as CorePage, Track, TrackSource};
@@ -494,6 +494,25 @@ pub enum SettingField {
     DownloadSaveLyrics,
     DownloadAddToLibrary,
     ClearFinishedDownloads,
+    /// Statistics / recent-file privacy switches (system tab).
+    StatisticsEnabled,
+    RecordRecentFiles,
+    PlaylistExportBom,
+    /// Startup and playback behavior switches (playback tab).
+    ResumeOnStart,
+    RestoreQueueOnStart,
+    PlaylistAutoRefresh,
+    SeekStep,
+    PreventSleep,
+    PauseWhenHidden,
+    /// Window behavior.
+    AlwaysOnTop,
+    EscActsAsClose,
+    /// Main-window display options (appearance tab).
+    HideRowPlayCount,
+    HideRowCovers,
+    TimeRemaining,
+    SidebarVisible(SidebarItem),
     /// Read-only diagnostics on the Debug tab (refreshed while visible).
     DebugWorkingSet,
     DebugPrivateMemory,
@@ -518,9 +537,15 @@ const DEBUG_FIELDS: [SettingField; 9] = [
     SettingField::DebugReleaseMemory,
 ];
 
-const PLAYBACK_FIELDS: [SettingField; 24] = [
+const PLAYBACK_FIELDS: [SettingField; 30] = [
     SettingField::Gapless,
     SettingField::AutoAdvance,
+    SettingField::ResumeOnStart,
+    SettingField::RestoreQueueOnStart,
+    SettingField::PlaylistAutoRefresh,
+    SettingField::SeekStep,
+    SettingField::PreventSleep,
+    SettingField::PauseWhenHidden,
     SettingField::Crossfade,
     SettingField::ReplayGain,
     SettingField::ReplayGainPreamp,
@@ -549,16 +574,18 @@ const EQ_BAND_LABELS: [&str; 10] = [
     "32 Hz", "64 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz",
 ];
 
-const WINDOW_FIELDS: [SettingField; 6] = [
+const WINDOW_FIELDS: [SettingField; 8] = [
     SettingField::CloseBehavior,
     SettingField::StartMinimized,
+    SettingField::AlwaysOnTop,
+    SettingField::EscActsAsClose,
     SettingField::RememberPosition,
     SettingField::CaptureProtection,
     SettingField::LyricsCaptureProtection,
     SettingField::DesktopLyricsCaptureProtection,
 ];
 
-const SYSTEM_FIELDS: [SettingField; 10] = [
+const SYSTEM_FIELDS: [SettingField; 13] = [
     SettingField::AllowMultipleInstances,
     SettingField::StartWithWindows,
     SettingField::FileAssociations,
@@ -566,6 +593,9 @@ const SYSTEM_FIELDS: [SettingField; 10] = [
     SettingField::MediaControls,
     SettingField::Notifications,
     SettingField::JumpList,
+    SettingField::StatisticsEnabled,
+    SettingField::RecordRecentFiles,
+    SettingField::PlaylistExportBom,
     SettingField::ExportSettings,
     SettingField::ImportSettings,
     SettingField::ResetSettings,
@@ -799,7 +829,7 @@ const MINI_FIELDS: [SettingField; 17] = [
     SettingField::MiniAccentColor,
 ];
 
-const APPEARANCE_FIELDS: [SettingField; 12] = [
+const APPEARANCE_FIELDS: [SettingField; 23] = [
     SettingField::ThemeMode,
     SettingField::Accent,
     SettingField::ThemeFontFamily,
@@ -812,6 +842,17 @@ const APPEARANCE_FIELDS: [SettingField; 12] = [
     SettingField::ClearBackgroundImage,
     SettingField::VisualizerEnabled,
     SettingField::VisualizerMode,
+    SettingField::HideRowPlayCount,
+    SettingField::HideRowCovers,
+    SettingField::TimeRemaining,
+    SettingField::SidebarVisible(SidebarItem::Library),
+    SettingField::SidebarVisible(SidebarItem::Folders),
+    SettingField::SidebarVisible(SidebarItem::Search),
+    SettingField::SidebarVisible(SidebarItem::Discover),
+    SettingField::SidebarVisible(SidebarItem::Statistics),
+    SettingField::SidebarVisible(SidebarItem::Smart),
+    SettingField::SidebarVisible(SidebarItem::Duplicates),
+    SettingField::SidebarVisible(SidebarItem::Downloads),
 ];
 
 const PERFORMANCE_FIELDS: [SettingField; 13] = [
@@ -839,6 +880,33 @@ const WEIGHT_VALUES: [u16; 3] = [400, 600, 800];
 const ENCODING_OPTIONS: [&str; 7] = ["自动", "UTF-8", "GBK", "GB18030", "UTF-16LE", "UTF-16BE", "Big5"];
 const LANGUAGE_OPTIONS: [&str; 5] = ["自动", "中文", "英文", "日文", "韩文"];
 const LANGUAGE_VALUES: [&str; 5] = ["auto", "zh", "en", "jp", "ko"];
+
+pub(crate) fn sidebar_item_label(item: SidebarItem) -> &'static str {
+    match item {
+        SidebarItem::Library => "侧栏：曲库",
+        SidebarItem::Folders => "侧栏：文件夹",
+        SidebarItem::Search => "侧栏：搜索",
+        SidebarItem::Discover => "侧栏：发现",
+        SidebarItem::Statistics => "侧栏：播放统计",
+        SidebarItem::Smart => "侧栏：智能歌单",
+        SidebarItem::Duplicates => "侧栏：重复文件",
+        SidebarItem::Downloads => "侧栏：下载管理",
+    }
+}
+
+pub(crate) fn sidebar_item_for_page(page: Page) -> Option<SidebarItem> {
+    match page {
+        Page::Library => Some(SidebarItem::Library),
+        Page::Folders => Some(SidebarItem::Folders),
+        Page::Search => Some(SidebarItem::Search),
+        Page::Discover => Some(SidebarItem::Discover),
+        Page::Statistics => Some(SidebarItem::Statistics),
+        Page::Smart => Some(SidebarItem::Smart),
+        Page::Duplicates => Some(SidebarItem::Duplicates),
+        Page::Downloads => Some(SidebarItem::Downloads),
+        _ => None,
+    }
+}
 
 fn weight_index(weight: u16) -> usize {
     WEIGHT_VALUES
@@ -1246,6 +1314,7 @@ impl App {
             core,
         };
         app.rebuild_queue_view();
+        app.apply_sidebar_layout();
         if page == Page::Statistics {
             app.core.request_statistics();
         }
@@ -1278,6 +1347,7 @@ impl App {
             self.big_lyrics,
             self.visualizer_visible(),
         );
+        self.apply_sidebar_layout();
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
         self.settings_scroll = self.settings_scroll.clamp(0.0, self.settings_max_scroll());
         self.sidebar_scroll = self.sidebar_scroll.clamp(0.0, self.sidebar_max_scroll());
@@ -1312,7 +1382,25 @@ impl App {
             self.big_lyrics,
             self.visualizer_visible(),
         );
+        self.apply_sidebar_layout();
         self.settings_scroll = self.settings_scroll.clamp(0.0, self.settings_max_scroll());
+    }
+
+    fn hidden_sidebar_mask(&self) -> [bool; layout::NAV_ITEMS] {
+        let hidden = &self.core.settings.theme.hidden_sidebar_items;
+        let mut mask = [false; layout::NAV_ITEMS];
+        for (index, page) in Page::ALL.iter().enumerate() {
+            if let Some(item) = sidebar_item_for_page(*page) {
+                mask[index] = hidden.contains(&item);
+            }
+        }
+        mask
+    }
+
+    fn apply_sidebar_layout(&mut self) {
+        let mask = self.hidden_sidebar_mask();
+        layout::apply_sidebar_visibility(&mut self.layout, &mask);
+        self.sidebar_scroll = self.sidebar_scroll.clamp(0.0, self.sidebar_max_scroll());
     }
 
     /// Toggle the big-lyrics layout (card hidden, panel fills the page).
@@ -1440,6 +1528,9 @@ impl App {
     /// Ask the core to decode thumbnails for the rows currently on screen.
     /// Only visible rows are requested; the bounded cache keeps memory flat.
     pub fn request_visible_covers(&mut self) {
+        if self.core.settings.theme.hide_row_covers {
+            return;
+        }
         if self.page == Page::Search {
             let (first, last) = if self.online_wall_active() {
                 self.wall_visible_range()
@@ -2199,6 +2290,27 @@ impl App {
         match field {
             SettingField::Gapless => toggle("无缝播放", playback.gapless),
             SettingField::AutoAdvance => toggle("自动下一首", playback.auto_advance),
+            SettingField::ResumeOnStart => toggle("启动恢复自动播放", playback.resume_on_start),
+            SettingField::RestoreQueueOnStart => {
+                toggle("启动时恢复上次队列", playback.restore_queue_on_start)
+            }
+            SettingField::PlaylistAutoRefresh => {
+                toggle("启动自动刷新播放列表", settings.playlist.auto_refresh_on_startup)
+            }
+            SettingField::SeekStep => SettingView {
+                label: "快进/快退步长",
+                kind: SettingKind::Step,
+                value: format!("{:.0} 秒", playback.seek_step_secs),
+                active: (playback.seek_step_secs - 5.0).abs() > 0.05,
+                options: &[],
+                selected: None,
+            },
+            SettingField::PreventSleep => {
+                toggle("播放时阻止系统睡眠", playback.prevent_sleep)
+            }
+            SettingField::PauseWhenHidden => {
+                toggle("隐藏到托盘时暂停", window.pause_when_hidden)
+            }
             SettingField::Crossfade => SettingView {
                 label: "交叉淡化",
                 kind: SettingKind::Step,
@@ -2334,6 +2446,10 @@ impl App {
                 }),
             },
             SettingField::StartMinimized => toggle("启动时最小化", window.start_minimized),
+            SettingField::AlwaysOnTop => toggle("主窗口置顶", window.always_on_top),
+            SettingField::EscActsAsClose => {
+                toggle("Esc 执行关闭按钮行为", window.esc_acts_as_close)
+            }
             SettingField::RememberPosition => toggle("记住窗口位置", window.remember_position),
             SettingField::CaptureProtection => toggle("录屏捕获保护", window.capture_protection),
             SettingField::LyricsCaptureProtection => {
@@ -2357,6 +2473,13 @@ impl App {
             SettingField::MediaControls => toggle("系统媒体控制", features.media_controls),
             SettingField::Notifications => toggle("切歌通知", features.notifications),
             SettingField::JumpList => toggle("任务栏跳转列表", features.jump_list),
+            SettingField::StatisticsEnabled => toggle("统计播放数据", features.statistics),
+            SettingField::RecordRecentFiles => {
+                toggle("记录最近文件与跳转列表", features.recent_files)
+            }
+            SettingField::PlaylistExportBom => {
+                toggle(".mp3list 导出带 UTF-8 BOM", settings.playlist.export_utf8_bom)
+            }
             SettingField::ShortcutsEnabled => {
                 toggle(crate::i18n::tr("全局快捷键"), settings.shortcuts.enabled)
             }
@@ -3796,6 +3919,19 @@ impl App {
             SettingField::ReduceMotion => {
                 toggle("减少动态效果", settings.theme.reduce_motion)
             }
+            SettingField::HideRowPlayCount => {
+                toggle("隐藏行内播放次数", settings.theme.hide_row_play_count)
+            }
+            SettingField::HideRowCovers => {
+                toggle("隐藏列表封面缩略图", settings.theme.hide_row_covers)
+            }
+            SettingField::TimeRemaining => {
+                toggle("时间显示剩余时长", settings.theme.time_remaining)
+            }
+            SettingField::SidebarVisible(item) => toggle(
+                sidebar_item_label(item),
+                !settings.theme.hidden_sidebar_items.contains(&item),
+            ),
             SettingField::FrameRate => SettingView {
                 label: "动画帧率上限",
                 kind: SettingKind::Step,
@@ -3990,6 +4126,20 @@ impl App {
         let command = match field {
             SettingField::Gapless => Command::SetGapless(!playback.gapless),
             SettingField::AutoAdvance => Command::SetAutoAdvance(!playback.auto_advance),
+            SettingField::ResumeOnStart => Command::SetResumeOnStart(!playback.resume_on_start),
+            SettingField::RestoreQueueOnStart => {
+                Command::SetRestoreQueueOnStart(!playback.restore_queue_on_start)
+            }
+            SettingField::PlaylistAutoRefresh => Command::SetPlaylistAutoRefresh(
+                !self.core.settings.playlist.auto_refresh_on_startup,
+            ),
+            SettingField::SeekStep => {
+                Command::SetSeekStepSecs(playback.seek_step_secs + delta as f64)
+            }
+            SettingField::PreventSleep => Command::SetPreventSleep(!playback.prevent_sleep),
+            SettingField::PauseWhenHidden => Command::SetPauseWhenHidden(
+                !self.core.settings.window.pause_when_hidden,
+            ),
             SettingField::Crossfade => {
                 Command::SetCrossfade(playback.crossfade_secs + delta.max(-1).min(1) as f32)
             }
@@ -4063,6 +4213,12 @@ impl App {
             SettingField::StartMinimized => {
                 Command::SetStartMinimized(!self.core.settings.window.start_minimized)
             }
+            SettingField::AlwaysOnTop => {
+                Command::SetAlwaysOnTop(!self.core.settings.window.always_on_top)
+            }
+            SettingField::EscActsAsClose => {
+                Command::SetEscActsAsClose(!self.core.settings.window.esc_acts_as_close)
+            }
             SettingField::RememberPosition => {
                 Command::SetRememberPosition(!self.core.settings.window.remember_position)
             }
@@ -4098,6 +4254,15 @@ impl App {
             SettingField::JumpList => {
                 Command::SetJumpList(!self.core.settings.features.jump_list)
             }
+            SettingField::StatisticsEnabled => {
+                Command::SetStatisticsEnabled(!self.core.settings.features.statistics)
+            }
+            SettingField::RecordRecentFiles => {
+                Command::SetRecentFiles(!self.core.settings.features.recent_files)
+            }
+            SettingField::PlaylistExportBom => Command::SetPlaylistExportBom(
+                !self.core.settings.playlist.export_utf8_bom,
+            ),
             SettingField::ShortcutsEnabled => {
                 Command::SetShortcutsEnabled(!self.core.settings.shortcuts.enabled)
             }
@@ -4590,6 +4755,23 @@ impl App {
             SettingField::ReduceMotion => {
                 Command::SetReduceMotion(!self.core.settings.theme.reduce_motion)
             }
+            SettingField::HideRowPlayCount => {
+                Command::SetHideRowPlayCount(!self.core.settings.theme.hide_row_play_count)
+            }
+            SettingField::HideRowCovers => {
+                Command::SetHideRowCovers(!self.core.settings.theme.hide_row_covers)
+            }
+            SettingField::TimeRemaining => {
+                Command::SetTimeRemaining(!self.core.settings.theme.time_remaining)
+            }
+            SettingField::SidebarVisible(item) => Command::SetSidebarItemVisible(
+                item,
+                self.core
+                    .settings
+                    .theme
+                    .hidden_sidebar_items
+                    .contains(&item),
+            ),
             SettingField::FrameRate => Command::SetFrameRate(
                 (self.core.settings.performance.frame_rate as i32 + delta * 5).max(15) as u32,
             ),
@@ -4834,8 +5016,12 @@ impl App {
                 | SettingField::BackgroundMode
                 | SettingField::ReduceMotion
                 | SettingField::Density
+                | SettingField::SidebarVisible(_)
         ) {
             self.relayout();
+        }
+        if field == SettingField::HideRowCovers {
+            self.request_visible_covers();
         }
         // Paused windows have no timer, so persist discrete setting changes
         // immediately instead of waiting for an exit save.
@@ -6274,6 +6460,9 @@ impl App {
             return Some(Target::SidebarScrollbar);
         }
         for index in 0..self.layout.nav.len() {
+            if self.layout.nav[index].width() <= 0.0 {
+                continue;
+            }
             let item = self.nav_rect(index);
             if item.contains(x, y) && self.layout.nav_viewport.contains(x, y) {
                 return Some(Target::Nav(index));
@@ -6976,6 +7165,9 @@ impl App {
 
     pub fn on_click(&mut self, hwnd: HWND, x: f32, y: f32) {
         for (index, item) in self.layout.nav.iter().enumerate() {
+            if item.width() <= 0.0 {
+                continue;
+            }
             if item.contains(x, y) {
                 let page = Page::ALL[index];
                 // Keep the focus ring on the sidebar item when the page was
@@ -8560,7 +8752,10 @@ impl App {
         // top-to-bottom/left-to-right, then the player bar at the bottom. The
         // previous order jumped sidebar -> player bar -> page controls, which
         // made Tab/arrow focus look arbitrary.
-        let mut nav: Vec<Target> = (0..self.layout.nav.len()).map(Target::Nav).collect();
+        let mut nav: Vec<Target> = (0..self.layout.nav.len())
+            .filter(|index| self.layout.nav[*index].width() > 0.0)
+            .map(Target::Nav)
+            .collect();
         let mut page: Vec<Target> = Vec::new();
         let mut player = vec![
             Target::Shuffle,
@@ -8685,7 +8880,11 @@ impl App {
         let rect = self.target_rect(target);
         rect.width() > 0.0
             && rect.height() > 0.0
-            && (!matches!(target, Target::Nav(_)) || self.layout.nav_viewport.intersects(rect))
+            && (!matches!(target, Target::Nav(_))
+                || (match target {
+                    Target::Nav(index) => self.layout.nav[index].width() > 0.0,
+                    _ => true,
+                } && self.layout.nav_viewport.intersects(rect)))
             && match target {
                 // A scrolled folder list can have fewer real rows than slots.
                 Target::FolderRemove(row) => {
@@ -9325,7 +9524,9 @@ impl App {
         self.shortcut_capture = None;
         self.gamepad_capture = None;
         self.gamepad_capture_mask = 0;
-        if let Some(index) = Page::ALL.iter().position(|candidate| *candidate == page) {
+        if let Some(index) = Page::ALL.iter().position(|candidate| *candidate == page)
+            && self.layout.nav[index].width() > 0.0
+        {
             let viewport = self.layout.nav_viewport;
             let item = self.layout.nav[index];
             let top = item.top - self.sidebar_scroll;
@@ -9378,6 +9579,29 @@ impl App {
             // The card action label flips between 播放 and 暂停.
             self.invalidate(hwnd, self.layout.card_buttons[0].inflate(2.0));
         }
+    }
+
+    /// Pause without toggling back to play; used by hide-to-tray pausing.
+    pub fn pause(&mut self, hwnd: HWND) {
+        if !self.core.is_playing() {
+            return;
+        }
+        self.core.handle(Command::Pause);
+        self.last_tick = None;
+        self.invalidate(hwnd, self.layout.play.inflate(6.0));
+        if self.page == Page::NowPlaying {
+            self.invalidate(hwnd, self.layout.card_buttons[0].inflate(2.0));
+        }
+    }
+
+    /// True when Esc has no other job on the current page: no focus ring,
+    /// not editing a slider, no flyout/big-lyrics mode open.
+    pub fn esc_can_close(&self) -> bool {
+        self.keyboard_focus.is_none()
+            && self.adjusting.is_none()
+            && !self.player_panel_open
+            && !self.big_lyrics
+            && !self.sort_menu_open
     }
 
     pub fn next(&mut self, hwnd: HWND) {

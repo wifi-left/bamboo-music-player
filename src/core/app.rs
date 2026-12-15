@@ -16,8 +16,9 @@ use crate::api::{
 use crate::audio::{AudioEngine, DspConfig, EngineEvent, EngineSource, PlaybackState};
 use crate::config::{
     CloseBehavior, EqPreset, ListDensity, LyricsAlign, LyricsPanelBackground, Paths,
-    PlaylistShuffle, RecentFile, ReplayGainMode, Session, Settings, SourceConfig, SourceKind,
-    ThemeMode, load_json, load_settings, load_settings_strict, save_session, save_settings,
+    PlaylistShuffle, RecentFile, ReplayGainMode, Session, Settings, SidebarItem, SourceConfig,
+    SourceKind, ThemeMode, load_json, load_settings, load_settings_strict, save_session,
+    save_settings,
 };
 use crate::download::{DownloadEvent, DownloadService, DownloadState};
 use crate::library::{
@@ -46,6 +47,7 @@ const LIBRARY_PAGE_SIZE: usize = 2000;
 #[derive(Clone, Debug)]
 pub enum Command {
     PlayPause,
+    Pause,
     Next,
     Prev,
     Stop,
@@ -301,6 +303,24 @@ pub enum Command {
     SetMediaControls(bool),
     SetNotifications(bool),
     SetJumpList(bool),
+    /// Playback statistics and recent-file privacy switches.
+    SetStatisticsEnabled(bool),
+    SetRecentFiles(bool),
+    /// Startup and playback behavior.
+    SetResumeOnStart(bool),
+    SetRestoreQueueOnStart(bool),
+    SetPreventSleep(bool),
+    SetPauseWhenHidden(bool),
+    SetEscActsAsClose(bool),
+    SetSeekStepSecs(f64),
+    SetPlaylistAutoRefresh(bool),
+    SetPlaylistExportBom(bool),
+    SetAlwaysOnTop(bool),
+    /// Main-window display options.
+    SetHideRowPlayCount(bool),
+    SetHideRowCovers(bool),
+    SetTimeRemaining(bool),
+    SetSidebarItemVisible(SidebarItem, bool),
     /// Appearance: dark/light/system, accent color, list density.
     SetThemeMode(ThemeMode),
     /// UI font family / base size for all GDI text.
@@ -968,32 +988,34 @@ impl AppCore {
         // alive for the rest of the run, and a duplicate 10k-track queue is
         // tens of megabytes that serve no purpose.
         let mut queue = Queue::default();
-        queue.add_many(std::mem::take(&mut session.queue));
-        queue.shuffle = session.shuffle;
-        queue.repeat = session.repeat;
-        if queue.shuffle && !session.shuffle_keys.is_empty() {
-            let keys = std::mem::take(&mut session.shuffle_keys);
-            queue.restore_shuffle_order(&keys);
+        if settings.playback.restore_queue_on_start {
+            queue.add_many(std::mem::take(&mut session.queue));
+            queue.shuffle = session.shuffle;
+            queue.repeat = session.repeat;
+            if queue.shuffle && !session.shuffle_keys.is_empty() {
+                let keys = std::mem::take(&mut session.shuffle_keys);
+                queue.restore_shuffle_order(&keys);
+            }
+            // Restore the playlist position by track key: files may have been
+            // added/removed, so the old index can point at a different song
+            // (same approach as the reference implementation).
+            queue.current = session
+                .current_key
+                .as_ref()
+                .and_then(|key| queue.position_of_key(key))
+                // A removed/renamed current file: fall back to the saved shuffle
+                // cursor (which entry of the shuffled cycle was playing).
+                .or_else(|| {
+                    if queue.shuffle {
+                        session
+                            .shuffle_cursor
+                            .and_then(|position| queue.shuffle_order.get(position).copied())
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| session.current_index.filter(|index| *index < queue.len()));
         }
-        // Restore the playlist position by track key: files may have been
-        // added/removed, so the old index can point at a different song
-        // (same approach as the reference implementation).
-        queue.current = session
-            .current_key
-            .as_ref()
-            .and_then(|key| queue.position_of_key(key))
-            // A removed/renamed current file: fall back to the saved shuffle
-            // cursor (which entry of the shuffled cycle was playing).
-            .or_else(|| {
-                if queue.shuffle {
-                    session
-                        .shuffle_cursor
-                        .and_then(|position| queue.shuffle_order.get(position).copied())
-                } else {
-                    None
-                }
-            })
-            .or_else(|| session.current_index.filter(|index| *index < queue.len()));
 
         let mut core = Self {
             notices: VecDeque::new(),
@@ -1132,6 +1154,7 @@ impl AppCore {
     pub fn handle(&mut self, command: Command) {
         match command {
             Command::PlayPause => self.toggle_play(),
+            Command::Pause => self.pause(),
             Command::Next => self.next_track(),
             Command::Prev => self.prev_track(),
             Command::Stop => {
@@ -1732,6 +1755,71 @@ impl AppCore {
             }
             Command::SetJumpList(on) => {
                 self.settings.features.jump_list = on;
+                self.settings_dirty = true;
+            }
+            Command::SetStatisticsEnabled(on) => {
+                self.settings.features.statistics = on;
+                self.settings_dirty = true;
+            }
+            Command::SetRecentFiles(on) => {
+                self.settings.features.recent_files = on;
+                self.settings_dirty = true;
+            }
+            Command::SetResumeOnStart(on) => {
+                self.settings.playback.resume_on_start = on;
+                self.settings_dirty = true;
+            }
+            Command::SetRestoreQueueOnStart(on) => {
+                self.settings.playback.restore_queue_on_start = on;
+                self.settings_dirty = true;
+            }
+            Command::SetPreventSleep(on) => {
+                self.settings.playback.prevent_sleep = on;
+                self.settings_dirty = true;
+            }
+            Command::SetPauseWhenHidden(on) => {
+                self.settings.window.pause_when_hidden = on;
+                self.settings_dirty = true;
+            }
+            Command::SetEscActsAsClose(on) => {
+                self.settings.window.esc_acts_as_close = on;
+                self.settings_dirty = true;
+            }
+            Command::SetSeekStepSecs(secs) => {
+                self.settings.playback.seek_step_secs = secs.clamp(1.0, 60.0);
+                self.settings_dirty = true;
+            }
+            Command::SetPlaylistAutoRefresh(on) => {
+                self.settings.playlist.auto_refresh_on_startup = on;
+                self.settings_dirty = true;
+            }
+            Command::SetPlaylistExportBom(on) => {
+                self.settings.playlist.export_utf8_bom = on;
+                self.settings_dirty = true;
+            }
+            Command::SetAlwaysOnTop(on) => {
+                self.settings.window.always_on_top = on;
+                self.settings_dirty = true;
+            }
+            Command::SetHideRowPlayCount(on) => {
+                self.settings.theme.hide_row_play_count = on;
+                self.settings_dirty = true;
+            }
+            Command::SetHideRowCovers(on) => {
+                self.settings.theme.hide_row_covers = on;
+                self.settings_dirty = true;
+            }
+            Command::SetTimeRemaining(on) => {
+                self.settings.theme.time_remaining = on;
+                self.settings_dirty = true;
+            }
+            Command::SetSidebarItemVisible(item, visible) => {
+                let hidden = &mut self.settings.theme.hidden_sidebar_items;
+                if visible {
+                    hidden.retain(|entry| *entry != item);
+                } else if !hidden.contains(&item) {
+                    hidden.push(item);
+                }
                 self.settings_dirty = true;
             }
             Command::SetThemeMode(mode) => {
@@ -3196,6 +3284,9 @@ impl AppCore {
     }
 
     fn remember_recent(&mut self, path: &Path, title: &str) {
+        if !self.settings.features.recent_files {
+            return;
+        }
         let key = crate::model::normalize_path(path);
         self.session
             .recent_files
@@ -3255,7 +3346,7 @@ impl AppCore {
     /// Queue a thumbnail for a row if it has not been requested yet. The UI
     /// calls this for its visible window; IO/decoding stays off this thread.
     pub fn ensure_row_cover(&mut self, path: &Path) {
-        if !self.settings.performance.load_covers {
+        if !self.settings.performance.load_covers || self.settings.theme.hide_row_covers {
             return;
         }
         let key = crate::model::normalize_path(path);
@@ -3278,6 +3369,7 @@ impl AppCore {
     /// Queue an online thumbnail, keyed by `url:<address>`.
     pub fn ensure_row_cover_url(&mut self, url: &str) {
         if !self.settings.performance.load_covers
+            || self.settings.theme.hide_row_covers
             || url.is_empty()
             || !(url.starts_with("http://") || url.starts_with("https://"))
         {
@@ -3345,6 +3437,23 @@ impl AppCore {
 
     pub fn play_index(&mut self, index: usize) {
         self.load_index(index, 0.0, true);
+    }
+
+    /// Pause playback if active, without the play-on-second-press toggle.
+    pub fn pause(&mut self) {
+        if let Some(demo) = self.demo.as_mut() {
+            demo.paused = true;
+            self.playback_state = PlaybackState::Paused;
+            return;
+        }
+        match self.playback_state {
+            PlaybackState::Playing | PlaybackState::Loading => {
+                self.engine.pause();
+                self.playback_state = PlaybackState::Paused;
+                self.session_dirty = true;
+            }
+            _ => {}
+        }
     }
 
     pub fn toggle_play(&mut self) {

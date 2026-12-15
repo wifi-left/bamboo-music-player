@@ -13,6 +13,7 @@ pub mod native_mini;
 pub mod native_overlay;
 pub mod notify;
 pub mod overlay_inbox;
+pub mod power;
 pub mod registry;
 pub mod single_instance;
 pub mod smtc;

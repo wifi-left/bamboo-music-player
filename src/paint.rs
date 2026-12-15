@@ -850,7 +850,10 @@ impl Painter {
         }
         for index in 0..layout.nav.len() {
             let item = app.nav_rect(index);
-            if !viewport.intersects(item) || !hits(item.inflate(2.0), dirty) {
+            if item.width() <= 0.0
+                || !viewport.intersects(item)
+                || !hits(item.inflate(2.0), dirty)
+            {
                 continue;
             }
             let page = Page::ALL[index];
@@ -1413,13 +1416,14 @@ impl Painter {
             } else if app.ui.hovered(Target::Row(index)) {
                 self.fill(hdc, row, self.pal.row_hover, scale);
             }
+            let show_thumb = folders || !app.core.settings.theme.hide_row_covers;
             let thumb = Rect::new(
                 row.left + 8.0,
                 row.top + 5.0,
                 row.left + 38.0,
                 (row.top + 35.0).min(row.bottom - 5.0),
             );
-            if hits(thumb, dirty) {
+            if show_thumb && hits(thumb, dirty) {
                 if folders {
                     let image = if info.artist == "音频" {
                         app.row_cover(index)
@@ -1466,7 +1470,11 @@ impl Painter {
                     }
                 }
             }
-            let text_left = thumb.right + 8.0;
+            let text_left = if show_thumb {
+                thumb.right + 8.0
+            } else {
+                row.left + 12.0
+            };
             if folders {
                 self.text(
                     hdc,
@@ -1546,7 +1554,9 @@ impl Painter {
                         dpi,
                     );
                 }
-                if let Some(count) = info.play_count.filter(|count| *count > 0) {
+                if !app.core.settings.theme.hide_row_play_count
+                    && let Some(count) = info.play_count.filter(|count| *count > 0)
+                {
                     self.text(
                         hdc,
                         FontKind::Small,
@@ -3524,10 +3534,17 @@ impl Painter {
             );
         }
         if hits(layout.time_right, dirty) {
+            let duration = app.duration();
+            let text = if app.core.settings.theme.time_remaining && duration > 0.0 {
+                let remaining = (duration - app.display_position()).max(0.0);
+                format!("-{}", format_time(remaining))
+            } else {
+                format_time(duration)
+            };
             self.text(
                 hdc,
                 FontKind::Small,
-                &format_time(app.duration()),
+                &text,
                 layout.time_right,
                 self.pal.muted,
                 DT_RIGHT.0,

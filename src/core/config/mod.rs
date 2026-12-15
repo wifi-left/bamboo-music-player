@@ -309,6 +309,21 @@ pub enum VisualizerMode {
 // Settings sections
 // ---------------------------------------------------------------------------
 
+/// Hideable sidebar entries. Playback pages and Settings are intentionally
+/// absent: they stay pinned in the sidebar.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarItem {
+    Library,
+    Folders,
+    Search,
+    Discover,
+    Statistics,
+    Smart,
+    Duplicates,
+    Downloads,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeSettings {
@@ -324,6 +339,10 @@ pub struct ThemeSettings {
     pub animations: bool,
     pub reduce_motion: bool,
     pub list_density: ListDensity,
+    pub hide_row_play_count: bool,
+    pub hide_row_covers: bool,
+    pub time_remaining: bool,
+    pub hidden_sidebar_items: Vec<SidebarItem>,
     pub sidebar_width: f32,
     pub backend: WgpuBackend,
     /// Preferred physical GPU; takes effect on the next start.
@@ -347,6 +366,10 @@ impl Default for ThemeSettings {
             animations: true,
             reduce_motion: false,
             list_density: ListDensity::Comfortable,
+            hide_row_play_count: false,
+            hide_row_covers: false,
+            time_remaining: false,
+            hidden_sidebar_items: Vec::new(),
             sidebar_width: 220.0,
             backend: WgpuBackend::Auto,
             gpu_power: GpuPowerPreference::Auto,
@@ -363,6 +386,10 @@ pub struct PlaybackSettings {
     pub seek_step_secs: f64,
     pub auto_advance: bool,
     pub resume_on_start: bool,
+    /// Restore the saved queue/current track on launch. Off starts empty.
+    pub restore_queue_on_start: bool,
+    /// Keep the system awake while audio is playing.
+    pub prevent_sleep: bool,
     pub crossfade_secs: f32,
     pub gapless: bool,
     pub replaygain: ReplayGainMode,
@@ -387,6 +414,8 @@ impl Default for PlaybackSettings {
             seek_step_secs: 5.0,
             auto_advance: true,
             resume_on_start: false,
+            restore_queue_on_start: true,
+            prevent_sleep: false,
             crossfade_secs: 0.0,
             gapless: true,
             replaygain: ReplayGainMode::Off,
@@ -408,6 +437,12 @@ pub struct WindowSettings {
     pub remember_position: bool,
     pub close_behavior: CloseBehavior,
     pub start_minimized: bool,
+    /// Keep the main window above other windows.
+    pub always_on_top: bool,
+    /// Pause playback when the main window is hidden to the tray.
+    pub pause_when_hidden: bool,
+    /// Esc with no focus ring acts like the window close button.
+    pub esc_acts_as_close: bool,
     pub capture_protection: bool,
     /// Exclude the standalone lyrics window from screen capture.
     pub lyrics_capture_protection: bool,
@@ -429,6 +464,9 @@ impl Default for WindowSettings {
             remember_position: true,
             close_behavior: CloseBehavior::Tray,
             start_minimized: false,
+            always_on_top: false,
+            pause_when_hidden: false,
+            esc_acts_as_close: true,
             capture_protection: false,
             lyrics_capture_protection: false,
             remember_size: true,
@@ -519,6 +557,8 @@ pub struct FeatureToggles {
     pub internet_radio: bool,
     pub smart_playlists: bool,
     pub statistics: bool,
+    /// Record recent local files in the session / taskbar jump list.
+    pub recent_files: bool,
     pub duplicate_finder: bool,
     pub lyric_editor: bool,
     pub downloads: bool,
@@ -553,6 +593,7 @@ impl Default for FeatureToggles {
             internet_radio: true,
             smart_playlists: true,
             statistics: true,
+            recent_files: true,
             duplicate_finder: true,
             lyric_editor: true,
             downloads: true,

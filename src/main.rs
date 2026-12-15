@@ -100,7 +100,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyMenu, DestroyWindow,
-    GWLP_WNDPROC, GetClassNameW, GetClientRect, GetCursorPos,
+    GWLP_WNDPROC, GetClientRect, GetCursorPos,
     GetDesktopWindow,
     GetForegroundWindow,
     GetParent, GetSystemMetrics,
@@ -177,7 +177,7 @@ const _: () = assert!(SHORTCUT_COUNT == crate::config::ShortcutSlot::ALL.len());
 const LEGACY_TIMER_BASE: usize = 0x2000;
 const ANIM_TIMER: usize = LEGACY_TIMER_BASE + 1;
 const QUIT_TIMER: usize = LEGACY_TIMER_BASE + 2;
-/// Debounce for the native library search EDIT.
+/// Debounce for the library search TextEdit field.
 const SEARCH_TIMER: usize = LEGACY_TIMER_BASE + 3;
 const EXTENSIONS_TIMER: usize = LEGACY_TIMER_BASE + 4;
 /// Delay before a row tooltip appears (native-like hover feel).
@@ -239,12 +239,6 @@ pub(crate) const WM_APP_WAKE: u32 = WM_APP + 1;
 /// Deferred confirmation for the statistics page reset button.
 pub(crate) const WM_APP_STATS_RESET: u32 = WM_APP + 25;
 
-/// The gamepad just activated a text input; the next native EDIT focus opens
-/// the touch keyboard. Kept as a static (not in `State`) because `SetFocus`
-/// sends `EN_SETFOCUS` synchronously while the caller still holds the window
-/// state borrow.
-static GAMEPAD_KEYBOARD_PENDING: AtomicBool = AtomicBool::new(false);
-
 struct State {
     app: App,
     painter: Painter,
@@ -290,7 +284,7 @@ struct State {
     shell: crate::shell::ShellUi,
     edit_font: HFONT,
     list_brush: HBRUSH,
-    /// Palette used by the native EDIT/LISTBOX brushes above.
+    /// Palette used by the native sort LISTBOX brushes above.
     palette: crate::theme::Palette,
     /// Last mini-player settings sent to the overlay. A change forces a full
     /// state push even while paused (no animation timer is running).
@@ -3639,20 +3633,6 @@ fn player_has_foreground(hwnd: HWND) -> bool {
     (unsafe { GetForegroundWindow() }) == hwnd
 }
 
-/// A native text editor owns the keyboard. In-window shortcuts must not seek
-/// or scroll while the user is typing into the search box, an address bar or an
-/// inline settings editor.
-fn text_input_has_focus() -> bool {
-    let focus = unsafe { GetFocus() };
-    if focus.0.is_null() {
-        return false;
-    }
-    let mut class = [0u16; 32];
-    let len = unsafe { GetClassNameW(focus, &mut class) }.max(0) as usize;
-    let name = String::from_utf16_lossy(&class[..len.min(class.len())]);
-    name.eq_ignore_ascii_case("Edit")
-}
-
 /// Another process owns its monitor: a fullscreen game. Single-button gamepad
 /// bindings are ignored in that state; chords still work.
 fn other_app_fullscreen() -> bool {
@@ -5955,16 +5935,11 @@ unsafe fn legacy_window_proc(
                                     changed = true;
                                 }
                             } else {
-                                if tick.pressed != 0 {
-                                    // A pending touch-keyboard request only
-                                    // belongs to the press that created it.
-                                    GAMEPAD_KEYBOARD_PENDING.store(false, Ordering::Relaxed);
-                                }
                                 if player_has_foreground(hwnd) && state.shell.text_editing() {
-                                    // The EDIT owns normal typing, so the rest
-                                    // of the controller belongs to the system
-                                    // keyboard. A re-opens the keyboard after
-                                    // it was dismissed; B leaves input mode.
+                                    // The painted editor owns normal typing, so
+                                    // the rest of the controller belongs to the
+                                    // system keyboard. A re-opens the keyboard
+                                    // after it was dismissed; B leaves input.
                                     if tick.pressed & crate::gamepad::A != 0 {
                                         // Only re-open after the keyboard was
                                         // dismissed; while it is visible the
@@ -6164,7 +6139,6 @@ unsafe fn legacy_window_proc(
                     if leave_input {
                         // B in an input: close the system keyboard and cancel
                         // the painted editing session, returning to the ring.
-                        GAMEPAD_KEYBOARD_PENDING.store(false, Ordering::Relaxed);
                         hide_gamepad_keyboard();
                         if let Some(state) = unsafe { state_mut(hwnd) } {
                             let State { app, shell, .. } = state;
@@ -6821,10 +6795,11 @@ unsafe fn legacy_window_proc(
                         }
                     }
                     sync_shortcuts(state, hwnd);
-                } else if ui_has_focus(hwnd) && !text_input_has_focus() {
+                } else if ui_has_focus(hwnd) {
                     // In-window shortcuts are accessibility shortcuts: they
-                    // only run while this player owns the foreground and never
-                    // while a native text editor is typing.
+                    // only run while this player owns the foreground; an open
+                    // painted text editor session consumes keys in
+                    // `handle_focus_key` before shortcut handling.
                     let ctrl = unsafe { GetKeyState(0x11) } < 0; // VK_CONTROL
                     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                     let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;

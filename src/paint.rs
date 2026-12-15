@@ -1757,7 +1757,7 @@ impl Painter {
                         dpi,
                     );
                     if app.is_number_edit_row(index) {
-                        // Frame behind the native numeric EDIT.
+                        // Frame behind the painted numeric TextEdit overlay.
                         self.frame(
                             hdc,
                             value.inflate(1.0, 1.0),
@@ -1828,7 +1828,7 @@ impl Painter {
                     let state = app.button_state(Target::SettingsText(index), false);
                     if editing {
                         // Same treatment as the numeric editor: accent frame
-                        // around the native EDIT, no filled button box.
+                        // around the painted TextEdit overlay, no filled button box.
                         self.frame(hdc, control, self.pal.accent, self.pal.search_bg, scale);
                     } else if matches!(
                         state,
@@ -1836,7 +1836,7 @@ impl Painter {
                     ) {
                         self.frame(hdc, control, self.pal.explicit_border, self.pal.panel, scale);
                     }
-                    // The native EDIT covers this text while editing; keeping
+                    // The painted TextEdit covers this text while editing; keeping
                     // it painted avoids a one-frame hole when the editor hides.
                     self.text(
                         hdc,

@@ -1,7 +1,7 @@
 //! Runtime color palette shared by every GDI surface.
 //!
 //! `paint.rs` used to hard-code one dark palette. Themes need the same colors
-//! in several places (main window, lyric child, playback flyout, native EDIT
+//! in several places (main window, lyric child, playback flyout, painted TextEdit
 //! controls), so the values now live in [`Palette`], derived from
 //! [`crate::config::ThemeSettings`] once per frame. Brushes are still cached by
 //! the painter, so switching themes only costs one repaint.

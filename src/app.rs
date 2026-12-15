@@ -919,7 +919,7 @@ pub enum SettingKind {
     Color,
     /// Button that opens a dialog (file/font picker) or performs an action.
     Action,
-    /// Inline native text editor over the value area.
+    /// Inline painted text editor over the value area.
     Text,
     /// Read-only live value (debug page); no click target.
     Info,
@@ -1047,13 +1047,13 @@ pub struct App {    pub dpi: f32,
     /// Color row waiting for the native picker; the shell consumes it after
     /// the click handler returns (a modal dialog must not re-enter the borrow).
     color_request: Option<SettingField>,
-    /// Step row whose value is being typed into the native number EDIT.
+    /// Step row whose value is being typed into the painted number TextEdit.
     pub number_edit_row: Option<usize>,
-    /// Row currently edited by the inline text EDIT.
+    /// Row currently edited by the inline painted TextEdit.
     pub text_edit_row: Option<usize>,
-    /// Font-size row clicked; the shell opens the EDIT after the borrow ends.
+    /// Font-size row clicked; the shell opens the painted TextEdit after the borrow ends.
     number_edit_request: Option<usize>,
-    /// Text row clicked; the shell shows the inline EDIT after the borrow.
+    /// Text row clicked; the shell shows the inline painted TextEdit after the borrow.
     text_edit_request: Option<usize>,
     /// Desktop-lyrics background image picker requested.
     desktop_bg_pick_requested: bool,
@@ -7573,7 +7573,7 @@ impl App {
         self.text_edit_request.take()
     }
 
-    /// Raw display value of one settings row (used to seed the inline EDIT).
+    /// Raw display value of one settings row (used to seed the inline painted TextEdit).
     pub fn setting_value_text(&self, index: usize) -> String {
         self.settings_views()
             .get(index)
@@ -7684,7 +7684,7 @@ impl App {
 
     pub fn begin_number_edit(&mut self, hwnd: HWND, index: usize) {
         self.number_edit_row = Some(index);
-        // The native EDIT covers the value text, but the accent frame lives
+        // The painted TextEdit covers the value text, but the accent frame lives
         // outside it: repaint that row now so the frame is actually there.
         if let Some(area) = self.number_edit_value_rect(index) {
             self.invalidate(hwnd, area.inflate(2.0, 2.0));
@@ -7770,7 +7770,7 @@ impl App {
             .contains(value.left, value.top)
             .then_some(value)
             .filter(|value| {
-                // A partially scrolled row would put the native EDIT over the
+                // A partially scrolled row would put the painted TextEdit over the
                 // tab strip or the footer; close it instead.
                 settings.generic.contains(value.right - 0.5, value.bottom - 0.5)
             })

@@ -35,7 +35,7 @@ pub struct Layout {
     pub nav_content_height: f32,
     pub content: Rect,
     pub header: Rect,
-    /// Library search box (native EDIT child) and its header buttons.
+    /// Library search box (painted TextEdit field) and its header buttons.
     pub search: Rect,
     pub sort: Rect,
     /// Smart-playlist kind / duplicate-mode chip, parked in the header's
@@ -62,7 +62,7 @@ pub struct Layout {
     pub queue_import: Rect,
     pub queue_export: Rect,
     pub queue_clear: Rect,
-    /// Queue filter box (native EDIT), left of the shortcut buttons.
+    /// Queue filter box (painted TextEdit field), left of the shortcut buttons.
     pub queue_filter: Rect,
     /// Online search: one toolbar row under the header (input + 3 buttons),
     /// rows below it and the list scrollbar.
@@ -601,7 +601,7 @@ pub fn compute_with(width: f32, height: f32, big_lyrics: bool, visualizer_visibl
         body_height - 10.0,
     );
     // Online search: one toolbar row that spans the content width, so the
-    // native EDIT is not squeezed next to the header title.
+    // painted TextEdit field is not squeezed next to the header title.
     let online_top = HEADER_HEIGHT + 6.0;
     let online_bottom = online_top + 28.0;
     let online_button = 82.0;

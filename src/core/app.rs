@@ -3189,7 +3189,7 @@ impl AppCore {
         &self.session.recent_files
     }
 
-    /// Current library search text, used to restore the native EDIT when the
+    /// Current library search text, used to restore the painted TextEdit when the
     /// user switches between the queue filter and the library search.
     pub fn library_search_text(&self) -> &str {
         &self.library.search

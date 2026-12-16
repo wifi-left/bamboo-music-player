@@ -23,6 +23,7 @@ use crate::config::{NetworkSettings, ProxyMode, Quality, SourceConfig};
 use crate::model::{Track, TrackSource};
 
 pub mod cache;
+mod proxy;
 pub mod service;
 
 pub use cache::{CacheEvent, CacheUsage, SearchCache, StreamCacheService};
@@ -142,11 +143,28 @@ pub struct SongInfo {
 /// call, which is the quickest way to overload a small Bamboo/PHP server.
 static API_AGENTS: LazyLock<Mutex<HashMap<String, ureq::Agent>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-const API_AGENT_CACHE_LIMIT: usize = 8;
+const API_AGENT_CACHE_LIMIT: usize = 24;
 
-fn agent_cache_key(http: &HttpOptions) -> String {
+#[derive(Clone, Copy)]
+enum AgentKind {
+    Api,
+    Stream,
+}
+
+impl AgentKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Api => "api",
+            Self::Stream => "stream",
+        }
+    }
+}
+
+fn agent_cache_key(http: &HttpOptions, kind: AgentKind, proxy_key: &str) -> String {
     let raw = format!(
-        "{}\u{1f}{}\u{1f}{}\u{1f}{:?}\u{1f}{:?}\u{1f}{:?}\u{1f}{}",
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{:?}\u{1f}{:?}\u{1f}{:?}\u{1f}{}",
+        kind.label(),
+        proxy_key,
         http.user_agent,
         http.timeout_secs,
         http.connect_timeout_secs,
@@ -243,14 +261,14 @@ impl HttpOptions {
     }
 
     /// Agent for short API calls: a global deadline is desirable here.
-    pub fn api_agent(&self) -> ureq::Agent {
+    fn api_agent(&self, proxy: Option<ureq::Proxy>) -> ureq::Agent {
         let mut builder = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(self.timeout_secs.max(2))))
             .timeout_connect(Some(Duration::from_secs(self.connect_timeout_secs.max(1))))
             .http_status_as_error(false)
             .max_redirects(10)
-            .user_agent(self.user_agent.clone());
-        builder = self.apply_proxy(builder);
+            .user_agent(self.user_agent.clone())
+            .proxy(proxy);
         if self.insecure_tls {
             builder = builder.tls_config(
                 ureq::tls::TlsConfig::builder()
@@ -261,16 +279,43 @@ impl HttpOptions {
         ureq::Agent::new_with_config(builder.build())
     }
 
-    /// Shared short-request agent. Reusing the agent keeps the connection
-    /// pool alive across search, info, covers and thumbnails.
-    pub fn cached_api_agent(&self) -> ureq::Agent {
-        let key = agent_cache_key(self);
+    /// Agent for audio streams. A global timeout would abort long tracks, so
+    /// only connect/response/read limits are applied.
+    fn stream_agent(&self, proxy: Option<ureq::Proxy>) -> ureq::Agent {
+        let mut builder = ureq::Agent::config_builder()
+            .timeout_global(None)
+            .timeout_connect(Some(Duration::from_secs(self.connect_timeout_secs.max(1))))
+            .timeout_recv_response(Some(Duration::from_secs(self.timeout_secs.max(2))))
+            .timeout_per_read(Some(Duration::from_secs(30)))
+            .http_status_as_error(false)
+            .max_redirects(10)
+            .user_agent(self.user_agent.clone())
+            .proxy(proxy);
+        if self.insecure_tls {
+            builder = builder.tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .disable_verification(true)
+                    .build(),
+            );
+        }
+        ureq::Agent::new_with_config(builder.build())
+    }
+
+    /// Shared agent for one URL. Reusing the agent keeps connection pools and
+    /// TLS sessions alive across search, info, covers, thumbnails and HLS
+    /// segments.
+    fn cached_agent(&self, kind: AgentKind, url: &str) -> ureq::Agent {
+        let resolved = proxy::resolve_proxy(&self.proxy, url);
+        let key = agent_cache_key(self, kind, &resolved.key);
         if let Ok(cache) = API_AGENTS.lock()
             && let Some(agent) = cache.get(&key)
         {
             return agent.clone();
         }
-        let agent = self.api_agent();
+        let agent = match kind {
+            AgentKind::Api => self.api_agent(resolved.proxy),
+            AgentKind::Stream => self.stream_agent(resolved.proxy),
+        };
         if let Ok(mut cache) = API_AGENTS.lock() {
             if cache.len() >= API_AGENT_CACHE_LIMIT {
                 cache.clear();
@@ -280,46 +325,16 @@ impl HttpOptions {
         agent
     }
 
-    /// Agent for audio streams. A global timeout would abort long tracks, so
-    /// only connect/response/read limits are applied.
-    pub fn stream_agent(&self) -> ureq::Agent {
-        let mut builder = ureq::Agent::config_builder()
-            .timeout_global(None)
-            .timeout_connect(Some(Duration::from_secs(self.connect_timeout_secs.max(1))))
-            .timeout_recv_response(Some(Duration::from_secs(self.timeout_secs.max(2))))
-            .timeout_per_read(Some(Duration::from_secs(30)))
-            .http_status_as_error(false)
-            .max_redirects(10)
-            .user_agent(self.user_agent.clone());
-        builder = self.apply_proxy(builder);
-        if self.insecure_tls {
-            builder = builder.tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .disable_verification(true)
-                    .build(),
-            );
-        }
-        ureq::Agent::new_with_config(builder.build())
+    /// GET with the short-request agent chosen for this URL's host (respecting
+    /// the proxy bypass list).
+    pub fn api_get(&self, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+        self.cached_agent(AgentKind::Api, url).get(url)
     }
 
-    fn apply_proxy(
-        &self,
-        builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
-    ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
-        match &self.proxy {
-            ProxySetting::System => {
-                let proxy = ureq::Proxy::try_from_env();
-                builder.proxy(proxy)
-            }
-            ProxySetting::None => builder.proxy(None),
-            ProxySetting::Manual(url) => match ureq::Proxy::new(url) {
-                Ok(proxy) => builder.proxy(Some(proxy)),
-                Err(err) => {
-                    tracing::warn!("invalid proxy {url}: {err}");
-                    builder.proxy(None)
-                }
-            },
-        }
+    /// GET with the streaming agent chosen for this URL's host (respecting the
+    /// proxy bypass list).
+    pub fn stream_get(&self, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+        self.cached_agent(AgentKind::Stream, url).get(url)
     }
 
     /// Apply configured headers to a request (used by both the API client and
@@ -343,7 +358,6 @@ impl HttpOptions {
 pub struct ApiClient {
     source: SourceConfig,
     http: HttpOptions,
-    agent: ureq::Agent,
 }
 
 impl ApiClient {
@@ -352,11 +366,9 @@ impl ApiClient {
     }
 
     pub fn with_http(source: &SourceConfig, http: HttpOptions) -> Self {
-        let agent = http.cached_api_agent();
         Self {
             source: source.clone(),
             http,
-            agent,
         }
     }
 
@@ -390,7 +402,7 @@ impl ApiClient {
         let attempts = 1 + self.source_retries();
         let mut last_error = String::new();
         for attempt in 0..attempts {
-            let mut request = self.agent.get(&endpoint).query("type", action);
+            let mut request = self.http.api_get(&endpoint).query("type", action);
             if !value.is_empty() {
                 request = request.query("value", value);
             }
@@ -742,14 +754,18 @@ mod tests {
     #[test]
     fn agent_cache_key_changes_with_connection_settings() {
         let mut a = HttpOptions::default();
-        let first = agent_cache_key(&a);
-        assert_eq!(first, agent_cache_key(&a));
+        let first = agent_cache_key(&a, AgentKind::Api, "direct");
+        assert_eq!(first, agent_cache_key(&a, AgentKind::Api, "direct"));
         a.timeout_secs += 1;
-        assert_ne!(first, agent_cache_key(&a));
+        assert_ne!(first, agent_cache_key(&a, AgentKind::Api, "direct"));
         let mut b = HttpOptions::default();
         b.headers
             .push(("X-Session-Key".to_string(), "secret".to_string()));
-        assert_ne!(first, agent_cache_key(&b));
+        assert_ne!(first, agent_cache_key(&b, AgentKind::Api, "direct"));
+        assert_ne!(
+            agent_cache_key(&b, AgentKind::Api, "direct"),
+            agent_cache_key(&b, AgentKind::Api, "proxy:system:http://127.0.0.1:8889")
+        );
     }
 
     #[test]

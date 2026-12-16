@@ -111,8 +111,7 @@ pub(crate) fn encode_png(image: &RgbaImage) -> Option<Vec<u8>> {
 }
 
 fn fetch_image(url: &str, http: &HttpOptions) -> Option<Vec<u8>> {
-    let agent = http.cached_api_agent();
-    let request = http.apply(agent.get(url));
+    let request = http.apply(http.api_get(url));
     let mut response = request.call().ok()?;
     if response.status().as_u16() >= 400 {
         return None;

@@ -345,15 +345,14 @@ fn run(
     http: HttpOptions,
     cache_path: Option<PathBuf>,
 ) -> Result<(), String> {
-    let agent = http.stream_agent();
-    let text = fetch_text(&agent, &http, url)
+    let text = fetch_text(&http, url)
         .map_err(|err| crate::trf!("HLS 播放列表请求失败: {}", err))?;
 
     let master = is_master_playlist(&text);
     let playlist_url = select_playlist_url(&text, url)?;
     let media_text = if master {
         tracing::info!("HLS master playlist selected {playlist_url}");
-        fetch_text(&agent, &http, &playlist_url)
+        fetch_text(&http, &playlist_url)
             .map_err(|err| crate::trf!("HLS 媒体播放列表请求失败: {}", err))?
     } else {
         text
@@ -410,7 +409,7 @@ fn run(
             // segment once, before the first media fragment.
             if let Some(init) = &playlist.init {
                 if appended_init.as_ref() != Some(init) {
-                    let bytes = fetch_segment(&agent, &http, init)
+                    let bytes = fetch_segment(&http, init)
                         .map_err(|err| crate::trf!("HLS 初始化段下载失败: {}", err))?;
                     if !bytes.is_empty() {
                         append_audio(shared, cache.as_mut(), &bytes)?;
@@ -418,11 +417,11 @@ fn run(
                     appended_init = Some(init.clone());
                 }
             }
-            match fetch_segment(&agent, &http, segment) {
+            match fetch_segment(&http, segment) {
                 Ok(bytes) if !bytes.is_empty() => {
                     let bytes = match &segment.key {
                         Some(key) => {
-                            decrypt_segment(&bytes, key, sequence, &mut key_cache, &agent, &http)
+                            decrypt_segment(&bytes, key, sequence, &mut key_cache, &http)
                                 .map_err(|err| crate::trf!("HLS 分片解密失败: {}", err))?
                         }
                         None => bytes,
@@ -490,7 +489,7 @@ fn run(
         let state = shared.state.lock().unwrap();
         let _ = shared.cond.wait_timeout(state, refresh);
 
-        let text = match fetch_text(&agent, &http, &playlist_url) {
+        let text = match fetch_text(&http, &playlist_url) {
             Ok(text) => text,
             Err(err) => {
                 tracing::warn!("HLS playlist refresh failed: {err}");
@@ -885,13 +884,12 @@ fn decrypt_segment(
     key: &SegmentKey,
     sequence: u64,
     cache: &mut HashMap<String, Vec<u8>>,
-    agent: &ureq::Agent,
     http: &HttpOptions,
 ) -> Result<Vec<u8>, String> {
     let key_bytes = match cache.get(&key.url) {
         Some(bytes) => bytes.clone(),
         None => {
-            let bytes = fetch_key(agent, http, &key.url)?;
+            let bytes = fetch_key(http, &key.url)?;
             let expected = key.method.key_len();
             if bytes.len() != expected {
                 return Err(crate::trf!(
@@ -910,10 +908,10 @@ fn decrypt_segment(
     unpad_pkcs7(padded)
 }
 
-fn fetch_key(agent: &ureq::Agent, http: &HttpOptions, url: &str) -> Result<Vec<u8>, String> {
+fn fetch_key(http: &HttpOptions, url: &str) -> Result<Vec<u8>, String> {
     let mut last_error = None;
     for attempt in 0..3 {
-        match fetch_bytes(agent, http, url, None) {
+        match fetch_bytes(http, url, None) {
             Ok(bytes) => return Ok(bytes),
             Err(err) => {
                 last_error = Some(err);
@@ -1005,7 +1003,6 @@ fn unpad_pkcs7(mut data: Vec<u8>) -> Result<Vec<u8>, String> {
 /// Live playlists are intentionally rejected: they have no end and would never
 /// complete a download job.
 pub struct HlsDownload {
-    agent: ureq::Agent,
     http: HttpOptions,
     playlist: MediaPlaylist,
     key_cache: HashMap<String, Vec<u8>>,
@@ -1020,13 +1017,12 @@ pub struct HlsDownload {
 
 impl HlsDownload {
     pub fn prepare(url: &str, http: HttpOptions) -> Result<Self, String> {
-        let agent = http.stream_agent();
-        let text = fetch_text(&agent, &http, url)
+        let text = fetch_text(&http, url)
             .map_err(|err| crate::trf!("HLS 播放列表请求失败: {}", err))?;
         let master = is_master_playlist(&text);
         let playlist_url = select_playlist_url(&text, url)?;
         let media_text = if master {
-            fetch_text(&agent, &http, &playlist_url)
+            fetch_text(&http, &playlist_url)
                 .map_err(|err| crate::trf!("HLS 媒体播放列表请求失败: {}", err))?
         } else {
             text
@@ -1049,11 +1045,11 @@ impl HlsDownload {
             .ok_or_else(|| crate::i18n::tr("HLS 播放列表全部是空分片").to_string())?;
         let first = playlist.segments[first_index].clone();
         let sequence = playlist.media_sequence + first_index as u64;
-        let raw = fetch_segment(&agent, &http, &first)
+        let raw = fetch_segment(&http, &first)
             .map_err(|err| crate::trf!("HLS 首个分片下载失败: {}", err))?;
         let mut key_cache = HashMap::new();
         let decrypted = match &first.key {
-            Some(key) => decrypt_segment(&raw, key, sequence, &mut key_cache, &agent, &http)
+            Some(key) => decrypt_segment(&raw, key, sequence, &mut key_cache, &http)
                 .map_err(|err| crate::trf!("HLS 分片解密失败: {}", err))?,
             None => raw,
         };
@@ -1074,7 +1070,6 @@ impl HlsDownload {
         );
 
         Ok(Self {
-            agent,
             http,
             playlist,
             key_cache,
@@ -1109,7 +1104,7 @@ impl HlsDownload {
         let mut last_emit = Instant::now();
 
         if let Some(init) = self.playlist.init.clone() {
-            let bytes = fetch_segment(&self.agent, &self.http, &init)
+            let bytes = fetch_segment(&self.http, &init)
                 .map_err(|err| crate::trf!("HLS 初始化段下载失败: {}", err))?;
             if !bytes.is_empty() {
                 file.write_all(&bytes)
@@ -1130,7 +1125,7 @@ impl HlsDownload {
                 self.first_data.take()
             } else {
                 let sequence = self.playlist.media_sequence + index as u64;
-                let raw = fetch_segment(&self.agent, &self.http, segment)
+                let raw = fetch_segment(&self.http, segment)
                     .map_err(|err| crate::trf!("HLS 分片下载失败: {}", err))?;
                 Some(match &segment.key {
                     Some(key) => decrypt_segment(
@@ -1138,7 +1133,6 @@ impl HlsDownload {
                         key,
                         sequence,
                         &mut self.key_cache,
-                        &self.agent,
                         &self.http,
                     )
                     .map_err(|err| crate::trf!("HLS 分片解密失败: {}", err))?,
@@ -1299,19 +1293,15 @@ fn detect_unsupported(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn fetch_text(agent: &ureq::Agent, http: &HttpOptions, url: &str) -> io::Result<String> {
-    let bytes = fetch_bytes(agent, http, url, None)?;
+fn fetch_text(http: &HttpOptions, url: &str) -> io::Result<String> {
+    let bytes = fetch_bytes(http, url, None)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn fetch_segment(
-    agent: &ureq::Agent,
-    http: &HttpOptions,
-    segment: &Segment,
-) -> io::Result<Vec<u8>> {
+fn fetch_segment(http: &HttpOptions, segment: &Segment) -> io::Result<Vec<u8>> {
     let mut last_error = None;
     for attempt in 0..3 {
-        match fetch_bytes(agent, http, &segment.url, segment.byterange) {
+        match fetch_bytes(http, &segment.url, segment.byterange) {
             Ok(bytes) => return Ok(bytes),
             Err(err) => {
                 last_error = Some(err);
@@ -1325,13 +1315,12 @@ fn fetch_segment(
 }
 
 fn fetch_bytes(
-    agent: &ureq::Agent,
     http: &HttpOptions,
     url: &str,
     range: Option<ByteRange>,
 ) -> io::Result<Vec<u8>> {
     let mut request = http
-        .apply(agent.get(url))
+        .apply(http.stream_get(url))
         .header("Accept-Encoding", "identity");
     if let Some(range) = range {
         let end = range.offset + range.length - 1;

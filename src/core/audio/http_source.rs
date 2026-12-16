@@ -19,7 +19,6 @@ use crate::api::HttpOptions;
 const READ_RETRIES: u8 = 2;
 
 pub struct HttpMediaSource {
-    agent: ureq::Agent,
     url: String,
     http: HttpOptions,
     reader: Mutex<Box<dyn Read + Send>>,
@@ -39,10 +38,8 @@ pub struct HttpMediaSource {
 
 impl HttpMediaSource {
     pub fn open(url: String, http: HttpOptions, cache_path: Option<PathBuf>) -> io::Result<Self> {
-        let agent = http.stream_agent();
         let cache = cache_path.map(CacheWriter::new);
         let mut source = Self {
-            agent,
             url,
             http,
             reader: Mutex::new(Box::new(io::empty())),
@@ -164,7 +161,7 @@ impl HttpMediaSource {
     }
 
     fn request(&self, offset: Option<u64>) -> io::Result<ureq::http::Response<ureq::Body>> {
-        let mut request = self.http.apply(self.agent.get(&self.url));
+        let mut request = self.http.apply(self.http.stream_get(&self.url));
         request = request.header("Accept-Encoding", "identity");
         if let Some(offset) = offset {
             request = request.header("Range", format!("bytes={offset}-"));

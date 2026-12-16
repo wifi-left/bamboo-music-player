@@ -606,9 +606,8 @@ fn download_inner(
         existing = 0;
     }
 
-    let agent = http.stream_agent();
     let mut request = http
-        .apply(agent.get(url))
+        .apply(http.stream_get(url))
         .header("Accept-Encoding", "identity");
     if existing > 0 {
         request = request.header("Range", format!("bytes={existing}-"));
@@ -772,9 +771,8 @@ fn fetch_cover(url: &str, http: &HttpOptions) -> Result<Option<Vec<u8>>, String>
     if url.trim().is_empty() {
         return Ok(None);
     }
-    let agent = http.cached_api_agent();
     let response = http
-        .apply(agent.get(url))
+        .apply(http.api_get(url))
         .call()
         .map_err(|err| err.to_string())?;
     if response.status().as_u16() >= 400 {
@@ -950,9 +948,8 @@ fn probe_hls_playlist(url: &str, http: &HttpOptions) -> bool {
     {
         return false;
     }
-    let agent = http.stream_agent();
     let Ok(response) = http
-        .apply(agent.get(url))
+        .apply(http.stream_get(url))
         .header("Range", "bytes=0-63")
         .header("Accept-Encoding", "identity")
         .call()

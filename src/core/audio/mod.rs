@@ -2016,9 +2016,8 @@ fn open_source(
 /// on HTTP failure, premature EOF, or an empty body; callers fall back to
 /// normal range streaming so a broken cache never blocks playback.
 fn download_to_cache(url: &str, cache: &Path, http: &HttpOptions) -> Result<()> {
-    let agent = http.stream_agent();
     let response = http
-        .apply(agent.get(url))
+        .apply(http.stream_get(url))
         .header("Accept-Encoding", "identity")
         .call()
         .with_context(|| crate::trf!("无法下载在线音频: {}", url))?;

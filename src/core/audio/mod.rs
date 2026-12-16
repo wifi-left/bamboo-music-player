@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use biquad::{Biquad, Coefficients, DirectForm2Transposed, ToHertz, Type};
@@ -38,6 +38,7 @@ pub mod fingerprint;
 pub(crate) mod hls;
 mod http_source;
 pub mod loudness;
+mod prefetch_source;
 mod time_stretch;
 mod ts_demux;
 
@@ -47,8 +48,8 @@ use crate::api::HttpOptions;
 use crate::config::ReplayGainMode;
 use http_source::HttpMediaSource;
 
-const TARGET_BUFFER_SECS: f64 = 1.0;
-const MAX_BUFFER_SECS: f64 = 2.0;
+const TARGET_BUFFER_SECS: f64 = 2.0;
+const MAX_BUFFER_SECS: f64 = 4.0;
 
 /// ISO/third-octave-ish center frequencies of the 10-band equalizer.
 pub const EQ_BANDS_HZ: [f32; 10] = [
@@ -759,6 +760,8 @@ fn run_audio(
     // The device and output stream are created on demand: launching the app
     // with a paused session no longer pays WASAPI init or allocates buffers.
     let mut output: Option<AudioOutput> = None;
+    let mut reported_underruns = 0u64;
+    let mut last_underrun_log: Option<Instant> = None;
 
     loop {
         // While playing the engine pumps decoded audio into the ring buffer
@@ -848,6 +851,16 @@ fn run_audio(
         }
         player.maybe_finish();
         sync_output(&mut output, &shared);
+
+        let underruns = shared.underruns.load(Ordering::Relaxed);
+        if underruns != reported_underruns {
+            reported_underruns = underruns;
+            let now = Instant::now();
+            if last_underrun_log.is_none_or(|last| now.duration_since(last) >= Duration::from_secs(1)) {
+                last_underrun_log = Some(now);
+                tracing::warn!("audio underrun ({underruns} total)");
+            }
+        }
     }
 
     player.stop();
@@ -1485,6 +1498,7 @@ struct Player {
     active: Option<Deck>,
     next: Option<Deck>,
     pending_next: Option<(EngineSource, u64)>,
+    next_open: Option<PendingNextOpen>,
     next_token: u64,
     fade_active: bool,
     fade_frames: u64,
@@ -1493,6 +1507,14 @@ struct Player {
     loaded: bool,
     frames_a: Vec<[f32; 2]>,
     frames_b: Vec<[f32; 2]>,
+}
+
+/// A background thread opening the next track's deck. Pre-opening touches
+/// disk (file open, header probe, tag read), so it must not run on the audio
+/// thread where a contended disk could delay pumping the active track.
+struct PendingNextOpen {
+    token: u64,
+    rx: crossbeam_channel::Receiver<Result<Deck>>,
 }
 
 impl Player {
@@ -1509,6 +1531,7 @@ impl Player {
             active: None,
             next: None,
             pending_next: None,
+            next_open: None,
             next_token: 0,
             fade_active: false,
             fade_frames: 0,
@@ -1619,6 +1642,9 @@ impl Player {
                 deck.produced_frames = 0;
                 deck.configure_speed(config.speed, config.pitch_preserve);
             }
+            // A deck still being opened on the background thread used the old
+            // settings; drop its result and let the next pump respawn it.
+            self.next_open = None;
         }
         let eq_changed = config.eq_enabled != self.dsp.eq_enabled
             || config.eq_bands != self.dsp.eq_bands
@@ -1636,6 +1662,7 @@ impl Player {
             if let Some(deck) = self.next.as_mut() {
                 deck.refresh_gain(&self.dsp);
             }
+            self.next_open = None;
         }
         if self.dsp.crossfade_secs <= 0.05 {
             self.fade_active = false;
@@ -1662,6 +1689,7 @@ impl Player {
 
     fn set_next(&mut self, source: Option<EngineSource>, token: u64) {
         self.next = None;
+        self.next_open = None;
         self.fade_active = false;
         self.fade_frames = 0;
         self.pending_next = source.map(|source| (source, token));
@@ -1699,6 +1727,7 @@ impl Player {
         self.active = None;
         self.next = None;
         self.pending_next = None;
+        self.next_open = None;
         self.fade_active = false;
         self.fade_frames = 0;
         self.loaded = false;
@@ -1739,9 +1768,12 @@ impl Player {
     }
 
     /// Pre-open the next deck once the active track is close enough to its end
-    /// that a gapless transition can be prepared in time.
+    /// that a gapless transition can be prepared in time. Opening runs on a
+    /// background thread; the audio thread only polls the result so disk
+    /// contention on the next file cannot starve the active track.
     fn ensure_next_deck(&mut self) {
-        if self.next.is_some() {
+        self.poll_next_open();
+        if self.next.is_some() || self.next_open.is_some() {
             return;
         }
         let Some((source, token)) = self.pending_next.clone() else {
@@ -1757,27 +1789,73 @@ impl Player {
         };
         let remaining = duration - active.position_secs(self.dsp.speed);
         let preload = if self.dsp.crossfade_secs > 0.05 {
-            self.dsp.crossfade_secs as f64 + 5.0
+            self.dsp.crossfade_secs as f64 + 10.0
         } else {
-            8.0
+            12.0
         };
         if remaining > preload {
             return;
         }
-        match Deck::new(&source, active.out_rate, &self.dsp) {
-            Ok(deck) => {
+        let out_rate = active.out_rate;
+        let dsp = self.dsp.clone();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let spawned = std::thread::Builder::new()
+            .name("bamboo-audio-next".to_string())
+            .spawn(move || {
+                let result = Deck::new(&source, out_rate, &dsp);
+                let _ = tx.send(result);
+            });
+        match spawned {
+            Ok(_) => {
                 tracing::debug!(
-                    "pre-opened next {:?} (token {token}, {:.1}s left)",
-                    source.display(),
+                    "opening next in background (token {token}, {:.1}s left)",
                     remaining
                 );
-                self.next = Some(deck);
-                self.next_token = token;
-                self.pending_next = None;
+                self.next_open = Some(PendingNextOpen { token, rx });
             }
             Err(err) => {
-                tracing::warn!("next deck open failed: {err:#}");
+                tracing::warn!("failed to spawn next-deck loader: {err}");
                 self.pending_next = None;
+            }
+        }
+    }
+
+    fn poll_next_open(&mut self) {
+        let Some(open) = self.next_open.as_ref() else {
+            return;
+        };
+        let token = open.token;
+        match open.rx.try_recv() {
+            Ok(result) => {
+                self.next_open = None;
+                // The queue may have changed while the deck was opening.
+                if token != self.next_token
+                    || self.pending_next.as_ref().map(|(_, t)| *t) != Some(token)
+                {
+                    return;
+                }
+                match result {
+                    Ok(mut deck) => {
+                        deck.configure_speed(self.dsp.speed, self.dsp.pitch_preserve);
+                        tracing::debug!("pre-opened next (token {token})");
+                        self.next = Some(deck);
+                        self.next_token = token;
+                        self.pending_next = None;
+                    }
+                    Err(err) => {
+                        tracing::warn!("next deck open failed: {err:#}");
+                        self.pending_next = None;
+                    }
+                }
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => {}
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                self.next_open = None;
+                if token == self.next_token
+                    && self.pending_next.as_ref().map(|(_, t)| *t) == Some(token)
+                {
+                    self.pending_next = None;
+                }
             }
         }
     }
@@ -2219,7 +2297,9 @@ fn open_local_with_extension(
     Option<symphonia::core::units::TimeBase>,
 )> {
     let file = File::open(path).with_context(|| crate::trf!("无法打开 {}", path.display()))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let source = prefetch_source::PrefetchMediaSource::new(file)
+        .with_context(|| crate::trf!("无法打开 {}", path.display()))?;
+    let mss = MediaSourceStream::new(Box::new(source), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = extension {
         hint.with_extension(&ext);

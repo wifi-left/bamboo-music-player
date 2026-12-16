@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow};
 use biquad::{Biquad, Coefficients, DirectForm2Transposed, ToHertz, Type};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
+use cpal::{BufferSize, FromSample, SampleFormat, SizedSample, StreamConfig};
 use lofty::config::ParseOptions;
 use lofty::file::TaggedFileExt;
 use lofty::probe::Probe;
@@ -50,6 +50,11 @@ use http_source::HttpMediaSource;
 
 const TARGET_BUFFER_SECS: f64 = 2.0;
 const MAX_BUFFER_SECS: f64 = 4.0;
+/// WASAPI output queue depth. cpal's default is one device period (~10 ms),
+/// which turns a single delayed output callback into an audible dropout when
+/// the CPU is busy. The decoded ring already absorbs disk stalls; this queue
+/// absorbs scheduler jitter in the realtime callback.
+const OUTPUT_BUFFER_SECS: f64 = 0.05;
 
 /// ISO/third-octave-ish center frequencies of the 10-band equalizer.
 pub const EQ_BANDS_HZ: [f32; 10] = [
@@ -894,8 +899,11 @@ fn ensure_output(output: &mut Option<AudioOutput>, shared: &Arc<Shared>) -> Resu
         .default_output_config()
         .context(crate::i18n::tr("无法获取默认音频输出配置"))?;
     let sample_format = supported.sample_format();
-    let config: StreamConfig = supported.config();
+    let mut config: StreamConfig = supported.config();
     let out_rate = config.sample_rate;
+    config.buffer_size = BufferSize::Fixed(
+        ((out_rate as f64 * OUTPUT_BUFFER_SECS) as u32).max(256),
+    );
     let out_channels = config.channels;
     shared.output_rate.store(out_rate, Ordering::Relaxed);
     shared
@@ -958,6 +966,50 @@ fn sync_output(output: &mut Option<AudioOutput>, shared: &Shared) {
     }
 }
 
+/// Keeps the cpal output thread in the MMCSS "Pro Audio" task while the
+/// stream exists. cpal's `realtime` feature is not enabled, so without this
+/// the callback runs at normal priority and can miss its 10 ms deadline under
+/// heavy CPU load even though decoded samples are buffered.
+struct AudioThreadBoost(Option<isize>);
+
+impl AudioThreadBoost {
+    fn acquire() -> Self {
+        let name: Vec<u16> = "Pro Audio\0".encode_utf16().collect();
+        let mut task_index = 0u32;
+        match unsafe {
+            windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW(
+                windows::core::PCWSTR(name.as_ptr()),
+                &mut task_index,
+            )
+        } {
+            Ok(handle) => Self(Some(handle.0 as isize)),
+            Err(_) => {
+                if let Err(err) = unsafe {
+                    windows::Win32::System::Threading::SetThreadPriority(
+                        windows::Win32::System::Threading::GetCurrentThread(),
+                        windows::Win32::System::Threading::THREAD_PRIORITY_TIME_CRITICAL,
+                    )
+                } {
+                    tracing::debug!("audio thread priority boost failed: {err}");
+                }
+                Self(None)
+            }
+        }
+    }
+}
+
+impl Drop for AudioThreadBoost {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            let _ = unsafe {
+                windows::Win32::System::Threading::AvRevertMmThreadCharacteristics(
+                    windows::Win32::Foundation::HANDLE(handle as *mut core::ffi::c_void),
+                )
+            };
+        }
+    }
+}
+
 fn build_stream<T>(
     device: &cpal::Device,
     config: StreamConfig,
@@ -968,6 +1020,7 @@ where
 {
     let out_channels = config.channels as usize;
     let mut gain = f32::from_bits(shared.volume.load(Ordering::Relaxed));
+    let mut thread_boost: Option<AudioThreadBoost> = None;
     let err_fn = |err| {
         tracing::warn!("audio output error: {err}");
     };
@@ -975,6 +1028,9 @@ where
         .build_output_stream(
             config,
             move |data: &mut [T], _| {
+                if thread_boost.is_none() {
+                    thread_boost = Some(AudioThreadBoost::acquire());
+                }
                 let state = shared.state();
                 let playing = state == PlaybackState::Playing;
                 let target = if shared.muted.load(Ordering::Relaxed) {
